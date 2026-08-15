@@ -14,7 +14,7 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- Header -->
+        <!-- ══ Header ══ -->
         <Border Grid.Row="0" Padding="16,10"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
@@ -24,51 +24,83 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                    <FontIcon Glyph="&#xE8EF;" FontSize="20"
+
+                <!-- Left: title + subtitle -->
+                <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                    <FontIcon Glyph="&#xE8EF;" FontSize="22"
                               Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
                     <StackPanel>
                         <TextBlock x:Name="AppNameHeader" Text="Network Map"
                                    FontSize="16" FontWeight="SemiBold"/>
-                        <TextBlock x:Name="AppSubtitle" Text="Request and response path visualization"
+                        <TextBlock x:Name="AppSubtitle"
+                                   Text="Full network path — App → Firewall → VPN → Adapter → Gateway → Internet → Servers"
                                    FontSize="11" Foreground="Gray"/>
                     </StackPanel>
                 </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+
+                <!-- Right: actions + legend -->
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+
+                    <!-- Refresh button -->
                     <Button Click="OnRefreshClicked" Padding="10,6"
-                            ToolTipService.ToolTip="Refresh map">
-                        <FontIcon Glyph="&#xE72C;" FontSize="14"/>
+                            Style="{ThemeResource AccentButtonStyle}"
+                            ToolTipService.ToolTip="Refresh map with latest data">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE72C;" FontSize="13"/>
+                            <TextBlock Text="Refresh" FontSize="12"/>
+                        </StackPanel>
                     </Button>
+
                     <!-- Legend -->
-                    <Border CornerRadius="6" Padding="10,6"
-                            Background="{ThemeResource LayerFillColorDefaultBrush}">
-                        <StackPanel Orientation="Horizontal" Spacing="12">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <Ellipse Width="10" Height="10" Fill="#107C10"/>
+                    <Border CornerRadius="8" Padding="12,6"
+                            Background="{ThemeResource LayerFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                            BorderThickness="1">
+                        <StackPanel Orientation="Horizontal" Spacing="14">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <Ellipse Width="10" Height="10" Fill="#10B981" VerticalAlignment="Center"/>
                                 <TextBlock Text="Active" FontSize="11" VerticalAlignment="Center"/>
                             </StackPanel>
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <Ellipse Width="10" Height="10" Fill="#CC3300"/>
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <Ellipse Width="10" Height="10" Fill="#EF4444" VerticalAlignment="Center"/>
                                 <TextBlock Text="Blocked" FontSize="11" VerticalAlignment="Center"/>
                             </StackPanel>
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <Ellipse Width="10" Height="10" Fill="#888888"/>
-                                <TextBlock Text="Inactive" FontSize="11" VerticalAlignment="Center"/>
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <Ellipse Width="10" Height="10" Fill="#8B5CF6" VerticalAlignment="Center"/>
+                                <TextBlock Text="VPN" FontSize="11" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <Ellipse Width="10" Height="10" Fill="#F59E0B" VerticalAlignment="Center"/>
+                                <TextBlock Text="Proxy / Warning" FontSize="11" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <Ellipse Width="10" Height="10" Fill="#3B82F6" VerticalAlignment="Center"/>
+                                <TextBlock Text="Internet" FontSize="11" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <Ellipse Width="10" Height="10" Fill="#6B7280" VerticalAlignment="Center"/>
+                                <TextBlock Text="Idle" FontSize="11" VerticalAlignment="Center"/>
                             </StackPanel>
                         </StackPanel>
                     </Border>
+
                 </StackPanel>
             </Grid>
         </Border>
 
-        <!-- Map canvas scroll area -->
-        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Auto"
+        <!-- ══ Map canvas — horizontally + vertically scrollable ══ -->
+        <ScrollViewer Grid.Row="1"
+                      HorizontalScrollBarVisibility="Auto"
                       VerticalScrollBarVisibility="Auto"
-                      HorizontalScrollMode="Enabled">
-            <Canvas x:Name="MapCanvas" Width="1400" Height="700"/>
+                      HorizontalScrollMode="Enabled"
+                      VerticalScrollMode="Enabled"
+                      ZoomMode="Enabled"
+                      MinZoomFactor="0.4"
+                      MaxZoomFactor="2.0">
+            <Canvas x:Name="MapCanvas" Width="1480" Height="740"/>
         </ScrollViewer>
 
-        <!-- Status / Info bar -->
+        <!-- ══ Status bar ══ -->
         <Border Grid.Row="2" Padding="16,8"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
@@ -78,13 +110,16 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="InfoText"
-                           Text="The map shows how network requests flow from your app through Windows Firewall, AdGuard (if active), your network adapter, gateway, DNS server, and to remote servers."
+
+                <TextBlock x:Name="ConnectionCountText"
                            FontSize="11" Foreground="Gray" VerticalAlignment="Center"
                            TextWrapping="Wrap"/>
-                <TextBlock Grid.Column="1" x:Name="ConnectionCountText"
-                           FontSize="11" Foreground="Gray" VerticalAlignment="Center"
-                           Margin="16,0,0,0"/>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <FontIcon Glyph="&#xE121;" FontSize="10" Opacity="0.5" VerticalAlignment="Center"/>
+                    <TextBlock Text="Solid arrows = outbound · Dashed arrows = return path · Nodes show live connection state"
+                               FontSize="10" Foreground="Gray" VerticalAlignment="Center" Opacity="0.7"/>
+                </StackPanel>
             </Grid>
         </Border>
     </Grid>

@@ -27,10 +27,15 @@ public sealed partial class MainWindow : Window
     // Tray service
     private WinNetControl.Core.TrayService? _tray;
 
-    // UX#20: debounce timer so rapid speed ticks coalesce into one animation
+    // UX#20: debounce timer + pending latch
+    // _pendingXxx always holds the LATEST value — never dropped.
+    // _isAnimating prevents starting a 2nd animation; the running one reads
+    // the latest pending values at the text-swap point.
     private readonly System.Threading.Timer _headerDebounce;
-    private string _pendingUp   = string.Empty;
-    private string _pendingDown = string.Empty;
+    private string _pendingUp    = "—";
+    private string _pendingDown  = "—";
+    private string _pendingTotal = "—";
+    private volatile bool _isAnimating = false;
 
     // UX#12: alerts center
     private readonly ObservableCollection<AppAlert> _alerts = new();
@@ -85,6 +90,14 @@ public sealed partial class MainWindow : Window
         _headerDebounce = new System.Threading.Timer(
             _ => DispatcherQueue?.TryEnqueue(FlushHeaderAnimation),
             null, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+
+        // Fix Bug-D: show — placeholder immediately so pill is never blank on first load
+        this.DispatcherQueue.TryEnqueue(() =>
+        {
+            HeaderUpText.Text    = "\u2014";
+            HeaderDownText.Text  = "\u2014";
+            HeaderTotalText.Text = "\u2014";
+        });
 
         // System tray icon
         this.DispatcherQueue.TryEnqueue(() =>
@@ -207,6 +220,7 @@ public sealed partial class MainWindow : Window
             "Connections"   => typeof(ConnectionManagerPage),
             "Monitoring"    => typeof(MonitoringPage),
             "Interfaces"    => typeof(NetworkInterfacesPage),
+            "Bridge"        => typeof(BridgePage),
             "IpConfig"      => typeof(IpConfigPage),
             "Dns"           => typeof(DnsManagerPage),
             "Hosts"         => typeof(HostsManagerPage),
@@ -290,12 +304,15 @@ public sealed partial class MainWindow : Window
                                             System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(ViewModel.GlobalUploadText)
-                           or nameof(ViewModel.GlobalDownloadText))
+                           or nameof(ViewModel.GlobalDownloadText)
+                           or nameof(ViewModel.GlobalTotalText))
         {
-            // UX#20: debounce rapid speed ticks — animate in FlushHeaderAnimation
-            _pendingUp   = $"\u2191 {ViewModel.GlobalUploadText}";
-            _pendingDown = $"\u2193 {ViewModel.GlobalDownloadText}";
-            _headerDebounce.Change(120, System.Threading.Timeout.Infinite);
+            // Fix Bug-C: do NOT add ↑/↓ prefix — FontIcon in XAML already shows the arrows.
+            // Fix Bug-A: always latch latest values; the running animation reads them at swap time.
+            _pendingUp    = ViewModel.GlobalUploadText;
+            _pendingDown  = ViewModel.GlobalDownloadText;
+            _pendingTotal = ViewModel.GlobalTotalText;
+            _headerDebounce.Change(80, System.Threading.Timeout.Infinite);
         }
         else if (e.PropertyName is nameof(ViewModel.BlockedCountText))
         {
@@ -312,6 +329,10 @@ public sealed partial class MainWindow : Window
                     HeaderBlockedBadge.Visibility = Visibility.Visible;
                     HeaderBlockedText.Text        = ViewModel.BlockedCountText;
 
+                    // Health dot — smooth transition to red
+                    AnimateHealthDotColor(Microsoft.UI.ColorHelper.FromArgb(255, 239, 68, 68));
+                    ToolTipService.SetToolTip(HeaderHealthDot, $"{blockedCount} app(s) blocked");
+
                     // UX#11: Connections dot — orange when blocked apps exist
                     NavConnDot.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(
                         Microsoft.UI.ColorHelper.FromArgb(255, 251, 146, 60));
@@ -322,6 +343,10 @@ public sealed partial class MainWindow : Window
                     HeaderBlockedBadge.Visibility = Visibility.Collapsed;
                     HeaderBlockedText.Text        = string.Empty;
 
+                    // Health dot — smooth transition to green
+                    AnimateHealthDotColor(Microsoft.UI.ColorHelper.FromArgb(255, 16, 185, 129));
+                    ToolTipService.SetToolTip(HeaderHealthDot, "All apps unblocked");
+
                     // UX#11: Connections dot — green when all apps are unblocked
                     NavConnDot.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(
                         Microsoft.UI.ColorHelper.FromArgb(255, 16, 185, 129));
@@ -331,33 +356,78 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    // UX#20: flush pending speed text with a cross-fade animation
-    private async void FlushHeaderAnimation()
+    // ── Header animation ─────────────────────────────────────────────────────
+    // Animates HeaderPillContent as ONE unit — every child fades in sync.
+    // Fix Bug-A: values always latched in _pendingXxx, never dropped.
+    // Fix Bug-B: no async/await across the timer boundary — everything runs
+    //            synchronously on the dispatcher via a two-part callback chain.
+    private void FlushHeaderAnimation()
     {
-        // Fade out
-        HeaderUpText.Opacity   = 1;
-        HeaderDownText.Opacity = 1;
-        var fadeOut = new DoubleAnimation { To = 0.3, Duration = TimeSpan.FromMilliseconds(80) };
-        var sb1 = new Storyboard();
-        Storyboard.SetTarget(fadeOut, HeaderUpText);
+        // If already animating, the running cycle will use the latest _pendingXxx
+        // values (latched above) when it reaches the text-swap point.
+        if (_isAnimating) return;
+        _isAnimating = true;
+
+        // ── Fade OUT (70 ms) ────────────────────────────────────────────────
+        var fadeOut = new DoubleAnimation
+        {
+            From           = HeaderPillContent.Opacity,
+            To             = 0.15,
+            Duration       = TimeSpan.FromMilliseconds(70),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn }
+        };
+        var sbOut = new Storyboard();
+        Storyboard.SetTarget(fadeOut, HeaderPillContent);
         Storyboard.SetTargetProperty(fadeOut, "Opacity");
-        sb1.Children.Add(fadeOut);
-        sb1.Begin();
-        await System.Threading.Tasks.Task.Delay(90);
+        sbOut.Children.Add(fadeOut);
 
-        // Swap text
-        HeaderUpText.Text   = _pendingUp;
-        HeaderDownText.Text = _pendingDown;
+        // When fade-out completes, swap text and fade back in
+        sbOut.Completed += (_, _) =>
+        {
+            // Fix Bug-D: always apply latest pending values (never stale)
+            HeaderUpText.Text    = _pendingUp;
+            HeaderDownText.Text  = _pendingDown;
+            HeaderTotalText.Text = _pendingTotal;
 
-        // Fade in
-        var fadeIn = new DoubleAnimation { From = 0.3, To = 1, Duration = TimeSpan.FromMilliseconds(120) };
-        var sb2 = new Storyboard();
-        Storyboard.SetTarget(fadeIn, HeaderUpText);
-        Storyboard.SetTargetProperty(fadeIn, "Opacity");
-        sb2.Children.Add(fadeIn);
-        HeaderUpText.Opacity   = 0.3;
-        HeaderDownText.Opacity = 0.3;
-        sb2.Begin();
+            // ── Fade IN (140 ms) ──────────────────────────────────────────
+            HeaderPillContent.Opacity = 0.15;
+            var fadeIn = new DoubleAnimation
+            {
+                From           = 0.15,
+                To             = 1.0,
+                Duration       = TimeSpan.FromMilliseconds(140),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            var sbIn = new Storyboard();
+            Storyboard.SetTarget(fadeIn, HeaderPillContent);
+            Storyboard.SetTargetProperty(fadeIn, "Opacity");
+            sbIn.Children.Add(fadeIn);
+            sbIn.Completed += (_, _) => _isAnimating = false;
+            sbIn.Begin();
+        };
+
+        sbOut.Begin();
+    }
+
+    // Smooth health dot color transition via lerp — avoids instant color jump
+    private void AnimateHealthDotColor(Windows.UI.Color targetColor)
+    {
+        if (HeaderHealthDot.Fill is not Microsoft.UI.Xaml.Media.SolidColorBrush brush)
+        {
+            HeaderHealthDot.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(targetColor);
+            return;
+        }
+        var anim = new ColorAnimation
+        {
+            To       = targetColor,
+            Duration = TimeSpan.FromMilliseconds(350),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        var sb = new Storyboard();
+        Storyboard.SetTarget(anim, brush);
+        Storyboard.SetTargetProperty(anim, "Color");
+        sb.Children.Add(anim);
+        sb.Begin();
     }
 
     // ── Theme ─────────────────────────────────────────────────────────────────

@@ -1,92 +1,26 @@
-# HOC Network Control — Changelog
+# Changelog (v3.3.1)
 
----
+## 🚀 New Features & UX Improvements
+- **Notification & Alerts Center**: Added a new notification bell with a flyout showing a 20-alert history.
+- **Global Search**: Added a global search bar in the header (Ctrl+F) with auto-suggestions.
+- **Context Menus & Actions**: Expanded right-click context menus (Block, Unblock, VT Scan, Copy, Kill, QoS) for faster management.
+- **Bulk Operations**: Bulk-select checkbox with "Block/Unblock All Selected" functionality.
+- **Enhanced UI Elements**: Added skeleton shimmer loading rows, empty-state illustrations, quick-filter chips, and expandable rows with inline details.
+- **Data Visualization**: Added Sparkline hover tooltips (exact KB/s), color-coded traffic badges, and animated number transitions for header speed stats.
+- **Customization & Accessibility**: Added an accent color picker (8 curated colors), larger text/accessibility mode toggle, and a Dark/Light theme shortcut (Ctrl+Shift+T).
+- **Navigation & Layout**: Adaptive compact sidebar with status dots, pin/favourite items, and keyboard shortcut help overlay (Ctrl+/ or F1).
 
-## v3.1.0 — 2026-07-20 🚀
+## 🐛 Bug Fixes
+- Fixed duplicate Dashboard timer subscriptions and replaced unsubscribable lambdas with named tick handlers.
+- Fixed UI thread threading issues for speed writes and `_alertedApps` access.
+- Fixed non-greedy regex for IPv4/IPv6 connection rules restoration.
+- Resolved tray icon auto-restore issues and prevented duplicate scans in VT scan logic.
+- Fixed multiple memory and event listener leaks (e.g., `MainViewModel : IDisposable`).
+- Handled silent exceptions in LAN scanning and properly displayed subnet/ping errors.
 
-### ⚙️ Settings Page — Complete Overhaul
-- **Widget Customization** section fully implemented (was missing):
-  - Opacity slider (20–100%) with live percentage label
-  - Font size slider (10–22 pt) with live label
-  - Widget width & height NumberBoxes
-  - Layout selector: Vertical / Horizontal / Compact
-  - Refresh interval combo (500 ms – 5 s)
-  - Disable transparency toggle — all saved to config
-- **Appearance**: Acrylic and Animations toggles now backed by `AppConfig` (were empty stubs)
-- **Behavior**: Start Minimized toggle now saves to config (was empty stub)
-- **Notifications** section — all options now saved to config:
-  - Notify when app is blocked → `NotifyOnBlock`
-  - Notify on high bandwidth usage → `NotifyOnHighUsage`
-  - Notify on QoS policy changes → `NotifyOnQos`
-  - Configurable bandwidth threshold → `BandwidthThresholdMBps`
-- **Data & Storage**:
-  - Added **Import Config** with file picker
-  - Added **Reset to Defaults** with confirmation dialog
-  - Config file path displayed inline
-- **Update Checker** — real implementation replacing stub:
-  - Queries `api.github.com/repos/vishalhoc/HOC.networkcontrol/releases/latest`
-  - Compares GitHub tag version against running assembly version
-  - Shows green ✓ badge when up to date
-  - Shows red badge + expandable release-notes banner + **Download →** link when update available
-  - Handles network errors and timeouts gracefully
-- **About section**: Added GitHub hyperlink, .NET 10 platform info, direct link to All Releases page
-- Save button moved to header bar for quicker access; still available inline
-
----
-
-### 🔧 Per-Socket QoS — Fixed & Enhanced
-- **Root cause fixed**: QoS was applying to the whole application instead of a single socket
-  - Windows `New-NetQosPolicy` cannot combine `AppPathNameMatchCondition` with IP/Port conditions simultaneously
-  - New **"Set QoS — this socket only (IP:Port)"** sub-menu creates a destination-only policy targeting the exact remote `IP:Port`, bypassing the app-path constraint
-- **Auto-Expire Timer**: Set a countdown (5 min – 2 hours) for any socket QoS policy; auto-removed via background task
-- Context menu now shows two clearly labelled QoS sub-menus for clarity
-
-### 🛠️ QoS Manager — Advanced Management
-- **Edit button** per row: change DSCP value of an existing policy in-place (re-applies with same name/conditions)
-- **Expires column**: live countdown (HH:mm:ss) showing when a policy will auto-delete
-- **Make persistent toggle**: copies policy to the `localhost` store so it survives reboots (`Copy-NetQosPolicy`)
-- **Auto-expire NumberBox**: set a timer when creating any new policy
-
-### 🔩 QosPolicyService — Architecture Fix
-- Old guard blocked policies when `processPath` was empty, even with valid destination IP/Port
-- Now correctly handles three modes:
-  - App-only: `processPath` set, no destination → ✅
-  - Destination-only (socket-level): empty path + IP/Port → ✅ *(new)*
-  - Both combined → ❌ with clear error (Windows limitation)
-
-### 🛡️ ElevatedRunner — Reliability Fix
-- Refactored to use temporary `.ps1` files with `-File` execution
-- Eliminates all PowerShell string-escaping issues that caused silent failures with complex rule names
-
-### 🗄️ BlockedConnectionStore
-- New cross-module state store for tracking blocked connections
-- Enables real-time sync between ConnectionManager, Firewall, and Socket Manager pages
-
-### 🔧 Internal / Model Changes
-- `AppConfig`: Added `EnableAcrylic`, `EnableAnimations`, `StartMinimized`, `NotifyOnBlock`, `NotifyOnHighUsage`, `NotifyOnQos`, `BandwidthThresholdMBps`
-- `MainViewModel.CurrentConfig`: Changed `private set` → `internal set` to allow Settings page import/reset
-
----
-
-## v2.1.0 — Previous Release
-
-- Initial public release with:
-  - Real-time connection monitoring (ETW)
-  - Per-app firewall rules (inbound + outbound)
-  - QoS policy manager
-  - Socket inspector with process correlation
-  - DNS manager, LAN scanner, port scanner
-  - HTTP inspector (proxy-based)
-  - Packet capture (WinDivert)
-  - Dashboard with live bandwidth widgets
-  - Hosts file manager
-  - VPN manager, routing table, IP config
-  - Wireless diagnostics
-  - Speed tools (ping, traceroute, speedtest)
-  - Automation rules engine
-  - Security page (open ports audit)
-  - Network reset tools
-  - History log with export
-  - Dark/Light/System theme
-  - Per-app data limits & notes
-  - Elevated privilege support (no UAC loop)
+## ⚡ Performance & Under the Hood
+- **AOT Optimization**: Converted all `[ObservableProperty] private` fields to `partial` property syntax for WinRT/CsWinRT AOT marshalling.
+- **Connection Optimization**: Adopted a `static readonly HttpClient` to prevent per-call socket exhaustion.
+- **Firewall Rules**: Implemented pagination (100/page) for faster load times and parallel batch deletion with progress tracking.
+- **Smart Caching**: Added 200ms search debounce, separated sorted rules cache, and implemented a configurable VT cache TTL.
+- **High DPI Support**: Upgraded to WinUI vector shapes for High DPI canvas rendering without bitmap buffers.

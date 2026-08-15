@@ -136,7 +136,7 @@
                     </StackPanel>
                 </Button>
                 <Button Padding="8,6" Click="OnBulkBlock"
-                        ToolTipService.ToolTip="Block all checked apps at once"
+                        ToolTipService.ToolTip="Block all checked apps (select rows first)"
                         Background="#CC3300">
                     <StackPanel Orientation="Horizontal" Spacing="4">
                         <FontIcon Glyph="&#xF140;" FontSize="13" Foreground="White"/>
@@ -144,7 +144,7 @@
                     </StackPanel>
                 </Button>
                 <Button Padding="8,6" Click="OnBulkUnblock"
-                        ToolTipService.ToolTip="Unblock all checked apps at once">
+                        ToolTipService.ToolTip="Unblock all checked apps (select rows first)">
                     <StackPanel Orientation="Horizontal" Spacing="4">
                         <FontIcon Glyph="&#xE785;" FontSize="13"/>
                         <TextBlock Text="Unblock Selected" FontSize="12"/>
@@ -324,9 +324,10 @@
                                VerticalAlignment="Center" FontSize="12" FontFamily="Consolas"/>
                 </StackPanel>
 
-                <!-- Blocked count -->
+                <!-- Blocked count — hidden when zero (I6) -->
                 <Border Grid.Column="5" CornerRadius="12" Padding="10,3" VerticalAlignment="Center" Margin="0,0,12,0"
-                        Background="{ThemeResource SystemFillColorCriticalBackgroundBrush}">
+                        Background="{ThemeResource SystemFillColorCriticalBackgroundBrush}"
+                        Visibility="{x:Bind ViewModel.BlockedCountText, Mode=OneWay, Converter={StaticResource StringToVisibilityConverter}}">
                     <StackPanel Orientation="Horizontal" Spacing="4">
                         <FontIcon Glyph="&#xF140;" FontSize="11" Foreground="{ThemeResource SystemFillColorCriticalBrush}"/>
                         <TextBlock Text="{x:Bind ViewModel.BlockedCountText, Mode=OneWay}"
@@ -343,9 +344,8 @@
                     <TextBlock Text="apps" VerticalAlignment="Center" Foreground="Gray" FontSize="11"/>
                 </StackPanel>
 
-                <!-- Top 5 Bandwidth Consumers button -->
                 <Button Grid.Column="7" Padding="8,3" VerticalAlignment="Center" Margin="8,0,0,0"
-                        ToolTipService.ToolTip="Top bandwidth consumers">
+                        ToolTipService.ToolTip="Top bandwidth consumers this session">
                     <Button.Flyout>
                         <Flyout Placement="Bottom">
                             <StackPanel Width="280" Spacing="6" Padding="4">
@@ -381,7 +381,7 @@
                     </Button.Flyout>
                     <StackPanel Orientation="Horizontal" Spacing="4">
                         <FontIcon Glyph="&#xE734;" FontSize="11"/>
-                        <TextBlock Text="Top 5" FontSize="11"/>
+                        <TextBlock Text="Top Apps" FontSize="11"/>
                     </StackPanel>
                 </Button>
             </Grid>
@@ -549,8 +549,18 @@
                                             <Image Source="{Binding AppIcon}" Width="20" Height="20" Stretch="Uniform" VerticalAlignment="Center"/>
                                         </Grid>
                                         <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding ProcessName}" FontWeight="SemiBold"
-                                                       TextTrimming="CharacterEllipsis" MaxWidth="110"/>
+                                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                                <TextBlock Text="{Binding ProcessName}" FontWeight="SemiBold"
+                                                           TextTrimming="CharacterEllipsis" MaxWidth="100"/>
+                                                <!-- Connection count badge -->
+                                                <Border CornerRadius="8" Padding="5,1"
+                                                        Background="{ThemeResource AccentFillColorDefaultBrush}"
+                                                        VerticalAlignment="Center"
+                                                        ToolTipService.ToolTip="{Binding ConnectionStatsText}">
+                                                    <TextBlock Text="{Binding ConnectionCount}" FontSize="9"
+                                                               Foreground="White" FontWeight="SemiBold"/>
+                                                </Border>
+                                            </StackPanel>
                                             <TextBlock Text="{Binding ConnectionStatsText}" FontSize="10" Foreground="Gray"/>
                                         </StackPanel>
                                         <TextBlock Text="⚠" FontSize="10" VerticalAlignment="Center"
@@ -692,6 +702,9 @@
                                     </MenuFlyoutItem>
                                     <MenuFlyoutSeparator/>
                                     <MenuFlyoutItem Text="Copy Name" Click="OnCtxCopyName">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;"/></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="Copy PID" Click="OnCtxCopyPid">
                                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;"/></MenuFlyoutItem.Icon>
                                     </MenuFlyoutItem>
                                     <MenuFlyoutItem Text="Copy Path" Click="OnCtxCopyPath">

@@ -29,6 +29,7 @@
             <core:SuspiciousToBrushConverter         x:Key="SuspiciousToBrushConverter"/>
             <core:VtStatusToForegroundConverter      x:Key="VtStatusToForegroundConverter"/>
             <core:SpeedTierToBrushConverter          x:Key="SpeedTierToBrushConverter"/>
+            <core:StringToVisibilityConverter        x:Key="StringToVisibilityConverter"/>
 
             <!-- Globally shared button style: transparent background, no border -->
             <Style x:Key="TransparentButtonStyle" TargetType="Button">

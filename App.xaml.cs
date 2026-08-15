@@ -49,7 +49,10 @@ public partial class App : Application
     [DllImport("user32.dll")] private static extern bool ShowWindow(nint hWnd, int nCmdShow);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern nint FindWindow(string? lpClassName, string lpWindowName);
+    [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(uint dwProcessId);
     private const int SW_RESTORE = 9;
+    private const int SW_SHOW    = 5;
+    private const uint ASFW_ANY  = 0xFFFFFFFF;
 
     /// <summary>Returns false if another instance is already running (caller should exit).</summary>
     public static bool EnsureSingleInstance()
@@ -108,43 +111,75 @@ public partial class App : Application
     /// <param name="args">Details about the launch request and process.</param>
     protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
-        // Single instance guard — if already running, focus existing window and exit
+        var trace = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "startup_trace.log");
+        void T(string s) { try { File.AppendAllText(trace, $"[{DateTime.Now:HH:mm:ss.fff}] {s}\n"); } catch { } }
+
+        T("OnLaunched entered");
+
         if (!EnsureSingleInstance())
         {
+            T("EnsureSingleInstance returned FALSE → calling Exit()");
             this.Exit();
             return;
         }
 
+        T("Single instance OK");
+        DispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+
         try
         {
+            T("Creating MainWindow...");
             Window = new MainWindow();
-            DispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+            T("MainWindow created OK");
 
-            // Always restore system proxy when the main window closes
             Window.Closed += (s, e) =>
             {
-                try
-                {
-                    // Grab proxy service from the ViewModel and stop it cleanly
-                    if (Window is MainWindow mw)
-                    {
-                        mw.ViewModel?.ProxyService?.Stop();
-                    }
-                }
-                catch { }
-                finally
-                {
-                    // Nuclear fallback — write to registry directly
-                    Core.HttpProxyService.ForceRestoreSystemProxy();
-                }
+                try { if (Window is MainWindow mw) mw.ViewModel?.ProxyService?.Stop(); } catch { }
+                finally { Core.HttpProxyService.ForceRestoreSystemProxy(); }
             };
 
+            T("Calling Window.Activate()...");
             Window.Activate();
+            T("Activate() returned — dispatching ForceWindowVisible");
+
+            DispatcherQueue.TryEnqueue(
+                Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+                ForceWindowVisible);
+
+            T("OnLaunched completed successfully");
         }
         catch (Exception ex)
         {
+            T($"EXCEPTION: {ex}");
             LogCrash("OnLaunched", ex);
         }
+    }
+
+    /// <summary>
+    /// Ensures the window is visible on screen and in the foreground.
+    /// Must be called on the UI thread after the compositor has run its
+    /// first layout pass (dispatch with Low priority).
+    /// </summary>
+    private static void ForceWindowVisible()
+    {
+        try
+        {
+            var hwnd   = WindowHandle;
+            if (hwnd == 0) return;
+
+            var winId  = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hwnd);
+            var appWin = Microsoft.UI.Windowing.AppWindow.GetFromWindowId(winId);
+
+            // Ensure the AppWindow presenter isn't hiding the window
+            appWin.Show();
+
+            // Win32 show + foreground — AllowSetForegroundWindow is required
+            // for elevated processes to steal foreground from the desktop shell.
+            AllowSetForegroundWindow(ASFW_ANY);
+            ShowWindow(hwnd, SW_SHOW);
+            SetForegroundWindow(hwnd);
+        }
+        catch { /* non-fatal — window is already shown via Activate() */ }
     }
 
     private static void LogCrash(string source, Exception ex)

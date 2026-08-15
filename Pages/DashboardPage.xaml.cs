@@ -39,6 +39,11 @@ public sealed partial class DashboardPage : Page
     private const int PingHistoryMax = 40;
     private double _peakUpload, _peakDownload;
 
+    // Quality score tracking
+    private double _lastPingMs  = -1;
+    private double _lastJitterMs = -1;
+    private bool   _lastPacketLost;
+
     // Alert list
     private readonly ObservableCollection<DashboardAlert> _alerts = new();
     private readonly HashSet<string> _alertedApps = new();
@@ -52,6 +57,10 @@ public sealed partial class DashboardPage : Page
     {
         Timeout = TimeSpan.FromSeconds(5)
     };
+
+    // Cached public IP/ISP so transient fetch failures don't wipe the displayed value
+    private static string _cachedPublicIp  = string.Empty;
+    private static string _cachedIsp       = string.Empty;
 
     public DashboardPage()
     {
@@ -147,8 +156,11 @@ public sealed partial class DashboardPage : Page
 
         // Blocked card
         int blockedCount = processes.Count(p => p.IsBlocked);
+        int totalConns   = processes.Sum(p => p.ConnectionCount);
         CardBlocked.Text    = $"{blockedCount} app{(blockedCount != 1 ? "s" : "")}";
-        CardBlockedSub.Text = $"{blockedCount} blocked";
+        CardBlockedSub.Text = totalConns > 0
+            ? $"{totalConns} connection{(totalConns != 1 ? "s" : "")} tracked"
+            : "no connections tracked";
         BlockedBar.Value    = processes.Count > 0
             ? (double)blockedCount / processes.Count * 100 : 0;
 
@@ -316,15 +328,71 @@ public sealed partial class DashboardPage : Page
 
     private async Task FetchPublicIpAsync()
     {
+        string ip  = string.Empty;
+        string isp = string.Empty;
+
+        // --- Attempt 1: ip-api.com (HTTPS, returns IP + ISP in one call) ---
         try
         {
-            // FIX Bug#5: Use static shared _httpClient, not a new instance per call
-            string ip;
-            try { ip = (await _httpClient.GetStringAsync("https://api.ipify.org")).Trim(); }
-            catch { ip = (await _httpClient.GetStringAsync("https://icanhazip.com")).Trim(); }
-            DispatcherQueue.TryEnqueue(() => InfoPublicIP.Text = ip);
+            using var cts1 = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(4));
+            string json = await _httpClient.GetStringAsync(
+                new Uri("https://ip-api.com/json/?fields=query,isp,status"), cts1.Token);
+            ip  = ExtractJsonField(json, "query");
+            isp = ExtractJsonField(json, "isp");
         }
-        catch { DispatcherQueue.TryEnqueue(() => InfoPublicIP.Text = "N/A"); }
+        catch { /* fall through */ }
+
+        // --- Attempt 2: api.ipify.org (HTTPS, IP only) ---
+        if (string.IsNullOrWhiteSpace(ip))
+        {
+            try
+            {
+                using var cts2 = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(4));
+                ip = (await _httpClient.GetStringAsync(
+                    new Uri("https://api.ipify.org"), cts2.Token)).Trim();
+            }
+            catch { /* fall through */ }
+        }
+
+        // --- Attempt 3: icanhazip.com (HTTPS fallback) ---
+        if (string.IsNullOrWhiteSpace(ip))
+        {
+            try
+            {
+                using var cts3 = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(4));
+                ip = (await _httpClient.GetStringAsync(
+                    new Uri("https://icanhazip.com"), cts3.Token)).Trim();
+            }
+            catch { /* all services failed */ }
+        }
+
+        // Cache the last known good values so transient failures don't wipe the UI
+        if (!string.IsNullOrWhiteSpace(ip))  _cachedPublicIp = ip;
+        if (!string.IsNullOrWhiteSpace(isp)) _cachedIsp      = isp;
+
+        // Use cached values as the final display (graceful degradation)
+        string displayIp  = string.IsNullOrWhiteSpace(_cachedPublicIp) ? "Unavailable" : _cachedPublicIp;
+        string displayIsp = string.IsNullOrWhiteSpace(_cachedIsp)      ? "N/A"         : _cachedIsp;
+
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            InfoPublicIP.Text = displayIp;
+            InfoISP.Text      = displayIsp;
+        });
+    }
+
+    /// <summary>Extracts a string value from a simple flat JSON object without a JSON library.</summary>
+    private static string ExtractJsonField(string json, string key)
+    {
+        try
+        {
+            // Looks for: "key":"value"  or  "key": "value"
+            var pattern = "\"" + key + "\":\\s*\"([^\"]*)\""
+;
+            var m = System.Text.RegularExpressions.Regex.Match(json, pattern);
+            return m.Success ? m.Groups[1].Value.Trim() : string.Empty;
+        }
+        catch { return string.Empty; }
     }
 
     private static async Task<bool> CheckInternetAsync()
@@ -422,6 +490,9 @@ public sealed partial class DashboardPage : Page
             {
                 if (ms >= 0)
                 {
+                    _lastPingMs     = ms;
+                    _lastPacketLost = false;
+
                     _pingHistory.Add(ms);
                     if (_pingHistory.Count > PingHistoryMax)
                         _pingHistory.RemoveAt(0);
@@ -445,15 +516,19 @@ public sealed partial class DashboardPage : Page
                         for (int i = 1; i < _pingHistory.Count; i++)
                             jitter += Math.Abs(_pingHistory[i] - _pingHistory[i - 1]);
                         jitter /= (_pingHistory.Count - 1);
-                        JitterMs.Text = $"{jitter:F0} ms";
+                        _lastJitterMs   = jitter;
+                        JitterMs.Text   = $"{jitter:F0} ms";
                     }
 
                     DrawPingGraph();
+                    UpdateQualityScore();
                 }
                 else
                 {
+                    _lastPacketLost = true;
                     PingStatusText.Text = "Timeout";
                     PacketLoss.Text = "100%";
+                    UpdateQualityScore();
                 }
             });
         }
@@ -522,6 +597,71 @@ public sealed partial class DashboardPage : Page
 
     // FIX Bug#8: re-draw graph when canvas gets a valid size for the first time
     private void OnPingCanvasSizeChanged(object sender, SizeChangedEventArgs e) => DrawPingGraph();
+
+    // ── Quality Score ─────────────────────────────────────────────────────────
+    /// <summary>
+    /// Computes a 0–100 quality score from ping, jitter, and packet loss and
+    /// updates the header badge.  Called after every ping reply.
+    /// Score breakdown:
+    ///   50 pts — ping latency   (≤20 ms = full, ≥300 ms = 0)
+    ///   30 pts — jitter         (≤5 ms  = full, ≥100 ms = 0)
+    ///   20 pts — packet loss    (0 loss = full, timeout  = 0)
+    /// </summary>
+    private void UpdateQualityScore()
+    {
+        // If we have no ping data yet, leave the badge as-is
+        if (_lastPingMs < 0) return;
+
+        // Ping component: 50 pts, linear from 20 ms (full) to 300 ms (zero)
+        double pingPts = _lastPingMs <= 20  ? 50
+                        : _lastPingMs >= 300 ? 0
+                        : 50 * (1.0 - (_lastPingMs - 20) / (300.0 - 20));
+
+        // Jitter component: 30 pts, linear from 5 ms (full) to 100 ms (zero)
+        double jitterPts;
+        if (_lastJitterMs < 0)
+            jitterPts = 30; // no jitter data yet — assume good
+        else
+            jitterPts = _lastJitterMs <= 5   ? 30
+                       : _lastJitterMs >= 100 ? 0
+                       : 30 * (1.0 - (_lastJitterMs - 5) / (100.0 - 5));
+
+        // Loss component: 20 pts, binary (timeout = 0)
+        double lossPts = _lastPacketLost ? 0 : 20;
+
+        int score = (int)Math.Round(pingPts + jitterPts + lossPts);
+        score = Math.Max(0, Math.Min(100, score));
+
+        string label = score >= 90 ? "Excellent"
+                     : score >= 70 ? "Good"
+                     : score >= 50 ? "Fair"
+                     : score >= 30 ? "Poor"
+                     : "Critical";
+
+        // Pick badge background colour based on score
+        string hex = score >= 90 ? "#1A10B981"   // green tint
+                   : score >= 70 ? "#1AFBBF04"   // yellow tint
+                   : score >= 50 ? "#1AF59E0B"   // amber tint
+                   : "#1AEF4444";                // red tint
+
+        Color textColor = score >= 90 ? Color.FromArgb(255, 16, 185, 129)
+                        : score >= 70 ? Color.FromArgb(255, 251, 191, 4)
+                        : score >= 50 ? Color.FromArgb(255, 245, 158, 11)
+                        : Color.FromArgb(255, 239, 68, 68);
+
+        QualityScore.Text       = $"{score} / 100  {label}";
+        QualityScore.Foreground = new SolidColorBrush(textColor);
+        try
+        {
+            QualityBadge.Background = new SolidColorBrush(
+                Color.FromArgb(
+                    Convert.ToByte(hex.Substring(1, 2), 16),
+                    Convert.ToByte(hex.Substring(3, 2), 16),
+                    Convert.ToByte(hex.Substring(5, 2), 16),
+                    Convert.ToByte(hex.Substring(7, 2), 16)));
+        }
+        catch { /* ignore colour parse errors */ }
+    }
 
     // ── Quick Launch navigation ────────────────────────────────────────────────
     private void OnQuickNav(object sender, RoutedEventArgs e)

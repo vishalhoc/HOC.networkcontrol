@@ -23,20 +23,20 @@
                         <FontIcon Glyph="&#xE704;" FontSize="22" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
                     </Border>
                     <StackPanel VerticalAlignment="Center" Spacing="2">
-                        <TextBlock Text="Packet Journey" FontSize="18" FontWeight="SemiBold"/>
-                        <TextBlock Text="Visual traceroute · Hop-by-hop analysis · GeoIP · Latency" FontSize="12" Foreground="Gray"/>
+                        <TextBlock Text="Network Map" FontSize="18" FontWeight="SemiBold"/>
+                        <TextBlock Text="Real path · Hop-by-hop · Request &amp; Response flow · GeoIP · Latency" FontSize="12" Foreground="Gray"/>
                     </StackPanel>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                     <TextBox x:Name="TargetBox" PlaceholderText="Host or IP  (e.g. google.com)"
-                             Width="240" KeyDown="OnTargetBoxKeyDown"/>
+                             Width="260" KeyDown="OnTargetBoxKeyDown"/>
                     <Button Padding="12,6" Click="OnTrace" Style="{ThemeResource AccentButtonStyle}">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <FontIcon Glyph="&#xE773;" FontSize="13"/>
                             <TextBlock Text="Trace" FontSize="12"/>
                         </StackPanel>
                     </Button>
-                    <Button Padding="10,6" Click="OnCancel">
+                    <Button Padding="10,6" Click="OnCancel" ToolTipService.ToolTip="Cancel">
                         <FontIcon Glyph="&#xE711;" FontSize="13"/>
                     </Button>
                     <Button Padding="10,6" Click="OnCopy" ToolTipService.ToolTip="Copy results">
@@ -46,177 +46,200 @@
             </Grid>
         </Border>
 
-        <Grid Grid.Row="1" ColumnSpacing="12" Margin="16,14,16,14">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="320"/>
-            </Grid.ColumnDefinitions>
+        <Grid Grid.Row="1" RowSpacing="12" Margin="16,14,16,14">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="220"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
 
-            <!-- Visual hop diagram + hop list -->
-            <Border CornerRadius="12" Padding="0"
+            <!-- Status + legend row -->
+            <Grid Grid.Row="0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Border CornerRadius="10" Padding="14,10"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
+                    <StackPanel Orientation="Horizontal" Spacing="14">
+                        <TextBlock x:Name="TraceStatus" Text="Enter a host and press Trace."
+                                   FontSize="12" VerticalAlignment="Center"/>
+                        <ProgressBar x:Name="TraceProgress" IsIndeterminate="True"
+                                     Width="120" Visibility="Collapsed" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="SummaryText" Text="" FontSize="11" Foreground="Gray"
+                                   VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Border>
+                <!-- Legend -->
+                <Border Grid.Column="1" CornerRadius="10" Padding="12,8" Margin="12,0,0,0"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
+                    <StackPanel Orientation="Horizontal" Spacing="14">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Border Width="12" Height="12" CornerRadius="6" Background="#107C10"/>
+                            <TextBlock Text="&lt;30ms" FontSize="10" Foreground="Gray" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Border Width="12" Height="12" CornerRadius="6" Background="#0078D4"/>
+                            <TextBlock Text="&lt;100ms" FontSize="10" Foreground="Gray" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Border Width="12" Height="12" CornerRadius="6" Background="#FBBC05"/>
+                            <TextBlock Text="&lt;300ms" FontSize="10" Foreground="Gray" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Border Width="12" Height="12" CornerRadius="6" Background="#E02020"/>
+                            <TextBlock Text="Slow" FontSize="10" Foreground="Gray" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Border Width="12" Height="12" CornerRadius="6" Background="#808080"/>
+                            <TextBlock Text="Timeout" FontSize="10" Foreground="Gray" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Network Path Canvas (main visualization) -->
+            <Border Grid.Row="1" CornerRadius="12" Padding="0"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="180"/>
-                        <RowDefinition Height="*"/>
-                    </Grid.RowDefinitions>
-
-                    <!-- Progress/status bar -->
-                    <Border Grid.Row="0" Padding="14,10"
-                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
-                        <Grid>
-                            <StackPanel Orientation="Horizontal" Spacing="12">
-                                <TextBlock x:Name="TraceStatus" Text="Enter a host and press Trace."
-                                           FontSize="12" VerticalAlignment="Center"/>
-                                <ProgressBar x:Name="TraceProgress" IsIndeterminate="True"
-                                             Width="120" Visibility="Collapsed" VerticalAlignment="Center"/>
-                            </StackPanel>
-                            <TextBlock x:Name="SummaryText" Text="" FontSize="11" Foreground="Gray"
-                                       HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                        </Grid>
-                    </Border>
-
-                    <!-- Visual hop bar chart (Canvas) -->
-                    <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Auto"
-                                  VerticalScrollBarVisibility="Disabled">
-                        <Canvas x:Name="HopCanvas" Height="160" MinWidth="600"/>
-                    </ScrollViewer>
-
-                    <!-- Hop detail list -->
-                    <Border Grid.Row="2" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
-                        <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="*"/>
-                            </Grid.RowDefinitions>
-                            <!-- Column headers -->
-                            <Border Grid.Row="0" Padding="14,7"
-                                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
-                                <Grid ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="36"/>
-                                        <ColumnDefinition Width="130"/>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="70"/>
-                                        <ColumnDefinition Width="70"/>
-                                        <ColumnDefinition Width="70"/>
-                                        <ColumnDefinition Width="80"/>
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Hop"     FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
-                                    <TextBlock Grid.Column="1" Text="IP Address"  FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
-                                    <TextBlock Grid.Column="2" Text="Hostname / GeoIP" FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
-                                    <TextBlock Grid.Column="3" Text="RTT 1"   FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
-                                    <TextBlock Grid.Column="4" Text="RTT 2"   FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
-                                    <TextBlock Grid.Column="5" Text="RTT 3"   FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
-                                    <TextBlock Grid.Column="6" Text="Latency" FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
-                                </Grid>
-                            </Border>
-                            <ListView x:Name="HopList" Grid.Row="1" SelectionMode="None">
-                                <ListView.ItemContainerStyle>
-                                    <Style TargetType="ListViewItem">
-                                        <Setter Property="Padding" Value="14,5"/>
-                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                                    </Style>
-                                </ListView.ItemContainerStyle>
-                                <ListView.ItemTemplate>
-                                    <DataTemplate>
-                                        <Grid ColumnSpacing="8">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="36"/>
-                                                <ColumnDefinition Width="130"/>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="70"/>
-                                                <ColumnDefinition Width="70"/>
-                                                <ColumnDefinition Width="70"/>
-                                                <ColumnDefinition Width="80"/>
-                                            </Grid.ColumnDefinitions>
-                                            <Border CornerRadius="50" Width="26" Height="26"
-                                                    Background="{Binding LatencyBrush}" VerticalAlignment="Center">
-                                                <TextBlock Text="{Binding HopNum}" FontSize="11"
-                                                           FontWeight="Bold" Foreground="White"
-                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                            </Border>
-                                            <TextBlock Grid.Column="1" Text="{Binding IpAddress}"
-                                                       FontFamily="Consolas" FontSize="11"
-                                                       VerticalAlignment="Center"
-                                                       IsTextSelectionEnabled="True"/>
-                                            <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="1">
-                                                <TextBlock Text="{Binding Hostname}" FontSize="11"
-                                                           TextTrimming="CharacterEllipsis"/>
-                                                <TextBlock Text="{Binding GeoLabel}" FontSize="10"
-                                                           Foreground="Gray"/>
-                                            </StackPanel>
-                                            <TextBlock Grid.Column="3" Text="{Binding Rtt1}"
-                                                       FontSize="11" VerticalAlignment="Center" Foreground="Gray"/>
-                                            <TextBlock Grid.Column="4" Text="{Binding Rtt2}"
-                                                       FontSize="11" VerticalAlignment="Center" Foreground="Gray"/>
-                                            <TextBlock Grid.Column="5" Text="{Binding Rtt3}"
-                                                       FontSize="11" VerticalAlignment="Center" Foreground="Gray"/>
-                                            <TextBlock Grid.Column="6" Text="{Binding AvgLatency}"
-                                                       FontSize="12" FontWeight="SemiBold"
-                                                       Foreground="{Binding LatencyBrush}"
-                                                       VerticalAlignment="Center"/>
-                                        </Grid>
-                                    </DataTemplate>
-                                </ListView.ItemTemplate>
-                            </ListView>
-                        </Grid>
-                    </Border>
-                </Grid>
+                <ScrollViewer HorizontalScrollBarVisibility="Auto"
+                              VerticalScrollBarVisibility="Disabled"
+                              HorizontalScrollMode="Enabled"
+                              VerticalScrollMode="Disabled"
+                              Padding="0,0,0,4">
+                    <Canvas x:Name="PathCanvas" Height="210" MinWidth="800">
+                        <!-- Populated by code-behind -->
+                    </Canvas>
+                </ScrollViewer>
             </Border>
 
-            <!-- Right: GeoIP + analysis -->
-            <StackPanel Grid.Column="1" Spacing="12">
-                <Border CornerRadius="12" Padding="16"
+            <!-- Bottom: hop detail table + analysis panel -->
+            <Grid Grid.Row="2" ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="300"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- Hop table -->
+                <Border CornerRadius="12" Padding="0"
                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
-                    <StackPanel Spacing="10">
-                        <TextBlock Text="Route Analysis" FontSize="13" FontWeight="SemiBold"/>
-                        <TextBlock x:Name="AnalysisText"
-                                   FontSize="11" Foreground="Gray" TextWrapping="Wrap"
-                                   Text="Run a trace to see analysis…"/>
-                    </StackPanel>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <!-- Column headers -->
+                        <Border Grid.Row="0" Padding="14,8"
+                                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="36"/>
+                                    <ColumnDefinition Width="110"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="75"/>
+                                    <ColumnDefinition Width="65"/>
+                                    <ColumnDefinition Width="65"/>
+                                    <ColumnDefinition Width="65"/>
+                                    <ColumnDefinition Width="90"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Hop"      FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
+                                <TextBlock Grid.Column="1" Text="IP Address"   FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
+                                <TextBlock Grid.Column="2" Text="Hostname / GeoIP" FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
+                                <TextBlock Grid.Column="3" Text="Segment"     FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
+                                <TextBlock Grid.Column="4" Text="RTT 1"       FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
+                                <TextBlock Grid.Column="5" Text="RTT 2"       FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
+                                <TextBlock Grid.Column="6" Text="RTT 3"       FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
+                                <TextBlock Grid.Column="7" Text="Avg Latency" FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
+                            </Grid>
+                        </Border>
+                        <ListView x:Name="HopList" Grid.Row="1" SelectionMode="None">
+                            <ListView.ItemContainerStyle>
+                                <Style TargetType="ListViewItem">
+                                    <Setter Property="Padding" Value="14,6"/>
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                </Style>
+                            </ListView.ItemContainerStyle>
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="36"/>
+                                            <ColumnDefinition Width="110"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="75"/>
+                                            <ColumnDefinition Width="65"/>
+                                            <ColumnDefinition Width="65"/>
+                                            <ColumnDefinition Width="65"/>
+                                            <ColumnDefinition Width="90"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Background="{Binding HopNumBrush}" CornerRadius="4"
+                                                Width="26" Height="22" HorizontalAlignment="Left">
+                                            <TextBlock Text="{Binding HopNum}" FontSize="11" FontWeight="SemiBold"
+                                                       Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <TextBlock Grid.Column="1" Text="{Binding IpAddress}" FontSize="11"
+                                                   FontFamily="Consolas" VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                        <StackPanel Grid.Column="2" Spacing="1" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Hostname}" FontSize="11"
+                                                       TextTrimming="CharacterEllipsis" Opacity="0.9"/>
+                                            <TextBlock Text="{Binding GeoLabel}" FontSize="10" Foreground="Gray"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                        <Border Grid.Column="3" Background="{Binding SegmentBrush}"
+                                                CornerRadius="4" Padding="5,2" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Segment}" FontSize="10" Foreground="White"/>
+                                        </Border>
+                                        <TextBlock Grid.Column="4" Text="{Binding Rtt1}" FontSize="11"
+                                                   Foreground="Gray" VerticalAlignment="Center" FontFamily="Consolas"/>
+                                        <TextBlock Grid.Column="5" Text="{Binding Rtt2}" FontSize="11"
+                                                   Foreground="Gray" VerticalAlignment="Center" FontFamily="Consolas"/>
+                                        <TextBlock Grid.Column="6" Text="{Binding Rtt3}" FontSize="11"
+                                                   Foreground="Gray" VerticalAlignment="Center" FontFamily="Consolas"/>
+                                        <TextBlock Grid.Column="7" Text="{Binding AvgLatency}" FontSize="12"
+                                                   Foreground="{Binding LatencyBrush}" VerticalAlignment="Center"
+                                                   FontWeight="SemiBold" FontFamily="Consolas"/>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </Grid>
                 </Border>
 
-                <!-- Country hop path -->
-                <Border CornerRadius="12" Padding="16"
-                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                        BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
-                    <StackPanel Spacing="10">
-                        <TextBlock Text="GeoIP Path" FontSize="13" FontWeight="SemiBold"/>
-                        <TextBlock x:Name="GeoPathText"
-                                   FontSize="12" TextWrapping="Wrap"
-                                   Text="—"/>
-                    </StackPanel>
-                </Border>
-
-                <!-- Latency legend -->
-                <Border CornerRadius="12" Padding="16"
-                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                        BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
-                    <StackPanel Spacing="8">
-                        <TextBlock Text="Latency Legend" FontSize="12" FontWeight="SemiBold"/>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Border Width="14" Height="14" CornerRadius="2" Background="#107C10"/>
-                            <TextBlock Text="&lt;30ms Excellent" FontSize="11"/>
+                <!-- Analysis + GeoPath panel -->
+                <StackPanel Grid.Column="1" Spacing="12">
+                    <Border CornerRadius="12" Padding="14"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Geographic Path" FontSize="12" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="GeoPathText" Text="—" FontSize="11"
+                                       TextWrapping="Wrap" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Border Width="14" Height="14" CornerRadius="2" Background="#0078D4"/>
-                            <TextBlock Text="30-100ms Good" FontSize="11"/>
+                    </Border>
+                    <Border CornerRadius="12" Padding="14"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Analysis" FontSize="12" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="AnalysisText" Text="—" FontSize="11"
+                                       TextWrapping="Wrap" LineHeight="20"/>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Border Width="14" Height="14" CornerRadius="2" Background="#FBBC05"/>
-                            <TextBlock Text="100-300ms Fair" FontSize="11"/>
+                    </Border>
+                    <Border CornerRadius="12" Padding="14"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Request / Response Flow" FontSize="12" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="FlowText" Text="—" FontSize="11"
+                                       TextWrapping="Wrap" LineHeight="20"/>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Border Width="14" Height="14" CornerRadius="2" Background="#E02020"/>
-                            <TextBlock Text="&gt;300ms Poor / *" FontSize="11"/>
-                        </StackPanel>
-                    </StackPanel>
-                </Border>
-            </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
         </Grid>
     </Grid>
 </Page>

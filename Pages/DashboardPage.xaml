@@ -266,7 +266,7 @@
 
                         <!-- Ping waveform (canvas placeholder — filled from code-behind) -->
                         <Border CornerRadius="8" Background="{ThemeResource LayerFillColorDefaultBrush}">
-                            <Canvas x:Name="PingCanvas" Height="110"/>
+                            <Canvas x:Name="PingCanvas" Height="110" SizeChanged="OnPingCanvasSizeChanged"/>
                         </Border>
 
                         <!-- Target host row -->

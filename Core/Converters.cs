@@ -316,3 +316,18 @@ public class SpeedTierToBrushConverter : IValueConverter
     public object ConvertBack(object v, Type t, object p, string l)
         => throw new NotImplementedException();
 }
+
+/// <summary>
+/// Returns Visible when the value is a non-null, non-empty string; Collapsed otherwise.
+/// Used to hide stats-bar badges (e.g. the blocked count pill) when there is nothing to show.
+/// </summary>
+public class StringToVisibilityConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, string language)
+        => (value is string s && !string.IsNullOrWhiteSpace(s) && s != "0 blocked" && s != "0")
+               ? Visibility.Visible
+               : Visibility.Collapsed;
+
+    public object ConvertBack(object value, Type targetType, object parameter, string language)
+        => throw new NotImplementedException();
+}

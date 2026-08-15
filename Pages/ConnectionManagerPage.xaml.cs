@@ -70,6 +70,10 @@ public sealed partial class ConnectionManagerPage : Page
         // UX#1: unsubscribe so GC can collect without holding page alive
         if (ViewModel != null)
             ViewModel.FilteredProcesses.CollectionChanged -= OnFilteredProcessesChanged;
+
+        // Bug#4 fix: stop and clear all pending temp-block timers to prevent leaks
+        foreach (var t in _tempBlockTimers.Values) t.Stop();
+        _tempBlockTimers.Clear();
     }
 
     // UX#1: empty-state helper
@@ -155,6 +159,8 @@ public sealed partial class ConnectionManagerPage : Page
     // ── Clear Filters ─────────────────────────────────────────────────────────
     private void OnClearSearchClicked(object sender, RoutedEventArgs e)
     {
+        // Bug#5 fix: stop debounce FIRST so the pending tick doesn't restore the old text
+        _searchDebounce.Stop();
         SearchBox.Text             = string.Empty;
         ViewModel.SearchText       = string.Empty;
         ViewModel.SelectedFilter   = "All";
@@ -458,13 +464,11 @@ public sealed partial class ConnectionManagerPage : Page
 
     private void OnBulkBlock(object sender, RoutedEventArgs e)
     {
+        // Bug#1 fix: do NOT pre-set IsBlocked — let ToggleBlock own the state transition
         var targets = ViewModel.FilteredProcesses.Where(p => p.IsSelected && !p.IsBlocked).ToList();
         if (targets.Count == 0) return;
         foreach (var p in targets)
-        {
-            p.IsBlocked = true;
-            ViewModel.ToggleBlock(p);
-        }
+            ViewModel.ToggleBlock(p);   // ToggleBlock sets IsBlocked internally
         App.MainWindow?.ShowToast("Bulk Block", $"Blocked {targets.Count} process(es).", "success");
         App.MainWindow?.AddAlert(
             "Bulk Block",
@@ -474,13 +478,11 @@ public sealed partial class ConnectionManagerPage : Page
 
     private void OnBulkUnblock(object sender, RoutedEventArgs e)
     {
+        // Bug#2 fix: do NOT pre-set IsBlocked — let ToggleBlock own the state transition
         var targets = ViewModel.FilteredProcesses.Where(p => p.IsSelected && p.IsBlocked).ToList();
         if (targets.Count == 0) return;
         foreach (var p in targets)
-        {
-            p.IsBlocked = false;
-            ViewModel.ToggleBlock(p);
-        }
+            ViewModel.ToggleBlock(p);   // ToggleBlock sets IsBlocked internally
         App.MainWindow?.ShowToast("Bulk Unblock", $"Unblocked {targets.Count} process(es).", "info");
         App.MainWindow?.AddAlert(
             "Bulk Unblock",
@@ -513,6 +515,12 @@ public sealed partial class ConnectionManagerPage : Page
     private void OnCtxCopyName(object sender, RoutedEventArgs e)
     {
         if (_ctxProcess != null) { var dp = new DataPackage(); dp.SetText(_ctxProcess.ProcessName); Clipboard.SetContent(dp); }
+    }
+
+    // I5: Copy PID from context menu
+    private void OnCtxCopyPid(object sender, RoutedEventArgs e)
+    {
+        if (_ctxProcess != null) { var dp = new DataPackage(); dp.SetText(_ctxProcess.ProcessId.ToString()); Clipboard.SetContent(dp); }
     }
 
     private void OnCtxCopyPath(object sender, RoutedEventArgs e)
@@ -694,7 +702,14 @@ public sealed partial class ConnectionManagerPage : Page
             _netToolsWindow = new NetworkToolsWindow();
             _netToolsWindow.Closed += (_, __) => _netToolsWindow = null;
         }
-        _netToolsWindow.Activate();
+        // Bug#6 fix: wrap Activate in try/catch and recreate window if it was already disposed
+        try { _netToolsWindow.Activate(); }
+        catch
+        {
+            _netToolsWindow = new NetworkToolsWindow();
+            _netToolsWindow.Closed += (_, __) => _netToolsWindow = null;
+            _netToolsWindow.Activate();
+        }
         try { _netToolsWindow.SetPingHost(host); } catch { }
     }
 
@@ -794,10 +809,22 @@ public sealed partial class ConnectionManagerPage : Page
         if (tb.DataContext is not ProcessConnection conn) return;
         var proc = ViewModel.FilteredProcesses.FirstOrDefault(p => p.Connections.Contains(conn));
         if (proc == null) return;
-        var pinned   = proc.Connections.Where(c => c.IsPinned).ToList();
-        var unpinned = proc.Connections.Where(c => !c.IsPinned).ToList();
-        proc.Connections.Clear();
-        foreach (var c in pinned.Concat(unpinned)) proc.Connections.Add(c);
+
+        // Bug#3 fix: move the pinned item to front instead of clearing and rebuilding the
+        // entire list, which would trigger a full ListView re-render and lose scroll position.
+        int idx = proc.Connections.IndexOf(conn);
+        if (conn.IsPinned && idx > 0)
+        {
+            proc.Connections.Move(idx, 0);   // move to front
+        }
+        else if (!conn.IsPinned)
+        {
+            // Un-pinned: find the first unpinned slot and move this item there
+            int firstUnpinned = proc.Connections.IndexOf(
+                proc.Connections.FirstOrDefault(c => !c.IsPinned && c != conn)!);
+            if (firstUnpinned >= 0 && firstUnpinned < idx)
+                proc.Connections.Move(idx, firstUnpinned);
+        }
     }
 
     // ── Per-connection Block in Hosts ─────────────────────────────────────────

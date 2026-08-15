@@ -57,6 +57,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
     // EMA smoothing factor (0 = no smoothing, 1 = use only new value)
     private const double EmaAlpha = 0.3;
 
+    // Self-exclusion: cache our own PID once so we can filter ourselves out of
+    // the connection list. WinNetControl opens sockets for IP checks, VT scans,
+    // proxy, etc. — they should never appear in the monitored app list.
+    private static readonly int _ownPid =
+        System.Diagnostics.Process.GetCurrentProcess().Id;
+
     public MainViewModel()
     {
         CurrentConfig = ConfigService.Load();
@@ -531,6 +537,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         System.Collections.Generic.IEnumerable<ProcessNetworkInfo> query = Processes;
 
+        // Always exclude our own process — WinNetControl opens sockets for
+        // background tasks (IP checks, VT scans, proxy) that must not appear.
+        query = query.Where(p => p.ProcessId != _ownPid
+                              && !p.ProcessName.Equals("WinNetControl",
+                                     StringComparison.OrdinalIgnoreCase));
         if (!ShowOfflineBlockedApps)
             query = query.Where(p => !p.IsPhantom);
 

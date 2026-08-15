@@ -42,22 +42,58 @@
                                        VerticalAlignment="Center"/>
                         </StackPanel>
 
-                        <!-- Live global speeds pill -->
-                        <Border CornerRadius="20" Padding="12,4"
+                        <!-- Live global speeds pill — improved -->
+                        <Border x:Name="HeaderSpeedPill"
+                                CornerRadius="20" Padding="14,5"
                                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                                BorderThickness="1">
-                            <StackPanel Orientation="Horizontal" Spacing="12">
-                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                BorderThickness="1"
+                                ToolTipService.ToolTip="Live network speeds">
+                            <!-- Single named container: one Opacity animation covers everything -->
+                            <StackPanel x:Name="HeaderPillContent" Orientation="Horizontal" Spacing="10">
+
+                                <!-- Health status dot -->
+                                <Ellipse x:Name="HeaderHealthDot"
+                                         Width="8" Height="8"
+                                         Fill="#10B981"
+                                         VerticalAlignment="Center"
+                                         ToolTipService.ToolTip="Network health"/>
+
+                                <Rectangle Width="1" Height="14" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Center"/>
+
+                                <!-- Upload -->
+                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                     <FontIcon Glyph="&#xE898;" FontSize="11" Foreground="#0078D4"/>
-                                    <TextBlock x:Name="HeaderUpText" FontSize="11" Foreground="#0078D4" FontWeight="SemiBold" VerticalAlignment="Center" MinWidth="70"/>
+                                    <TextBlock x:Name="HeaderUpText"
+                                               FontSize="12" Foreground="#0078D4" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" MinWidth="80"
+                                               FontFamily="Consolas"/>
                                 </StackPanel>
-                                <Rectangle Width="1" Height="12" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Center"/>
-                                <StackPanel Orientation="Horizontal" Spacing="4">
+
+                                <Rectangle Width="1" Height="14" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Center"/>
+
+                                <!-- Download -->
+                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                     <FontIcon Glyph="&#xE896;" FontSize="11" Foreground="#107C10"/>
-                                    <TextBlock x:Name="HeaderDownText" FontSize="11" Foreground="#107C10" FontWeight="SemiBold" VerticalAlignment="Center" MinWidth="70"/>
+                                    <TextBlock x:Name="HeaderDownText"
+                                               FontSize="12" Foreground="#107C10" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" MinWidth="80"
+                                               FontFamily="Consolas"/>
                                 </StackPanel>
-                                <Rectangle Width="1" Height="12" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Center"/>
+
+                                <Rectangle Width="1" Height="14" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Center"/>
+
+                                <!-- Session total -->
+                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE7C8;" FontSize="10" Opacity="0.6" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="HeaderTotalText"
+                                               FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               VerticalAlignment="Center" MinWidth="60"
+                                               FontFamily="Consolas"
+                                               ToolTipService.ToolTip="Total session data"/>
+                                </StackPanel>
+
+                                <!-- Blocked badge (shown only when >0) -->
                                 <Border x:Name="HeaderBlockedBadge" CornerRadius="10" Padding="8,2"
                                         Visibility="Collapsed"
                                         Background="{ThemeResource SystemFillColorCriticalBackgroundBrush}">
@@ -67,6 +103,7 @@
                                                    Foreground="{ThemeResource SystemFillColorCriticalBrush}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </Border>
+
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -254,6 +291,24 @@
                     </NavigationViewItem.Icon>
                     <NavigationViewItem.Content>
                         <TextBlock Text="Interfaces"/>
+                    </NavigationViewItem.Content>
+                </NavigationViewItem>
+
+                <!-- Bridge: network bridge / ICS / hotspot -->
+                <NavigationViewItem x:Name="NavBridge"
+                                    Tag="Bridge"
+                                    ToolTipService.ToolTip="Network Bridge — Bridge adapters, ICS &amp; Hotspot">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE703;"/>
+                    </NavigationViewItem.Icon>
+                    <NavigationViewItem.Content>
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="Bridge" VerticalAlignment="Center"/>
+                            <Border CornerRadius="3" Padding="4,1"
+                                    Background="#220078D4" BorderBrush="#440078D4" BorderThickness="1">
+                                <TextBlock Text="NEW" FontSize="9" FontWeight="Bold" Foreground="#0078D4"/>
+                            </Border>
+                        </StackPanel>
                     </NavigationViewItem.Content>
                 </NavigationViewItem>
 

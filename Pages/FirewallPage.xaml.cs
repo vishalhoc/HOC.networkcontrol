@@ -156,6 +156,10 @@ public sealed partial class FirewallPage : Page
     // Imp#10: slice the matched list into the visible _filtered collection
     private void RenderPage()
     {
+        // Guard: OnRuleSortChanged fires during InitializeComponent() before all named
+        // XAML elements are created. Bail early if the pager controls don't exist yet.
+        if (PagerLabel is null || PagerPrev is null || PagerNext is null) return;
+
         int totalPages = Math.Max(1, (_matchedRules.Count + PageSize - 1) / PageSize);
         int start = _currentPage * PageSize;
         int end   = Math.Min(start + PageSize, _matchedRules.Count);

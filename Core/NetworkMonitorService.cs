@@ -257,8 +257,12 @@ public class NetworkMonitorService
             snapshot = _processMap.Values.ToList();
         }
         
-        OnConnectionsUpdated?.Invoke(snapshot);
+        // CRITICAL: fire on the UI thread — subscribers modify ObservableCollections
+        // and raise PropertyChanged on WinRT-backed partial properties.
+        // Calling from the Task.Run background thread causes E_POINTER in combase.dll.
+        RunOnUi(() => OnConnectionsUpdated?.Invoke(snapshot));
         } // end outer try
+
         catch (Exception ex)
         {
             try { System.IO.File.AppendAllText("network_error.log", $"[Monitor] {DateTime.Now}: {ex.Message}\n{ex.StackTrace}\n"); } catch {}

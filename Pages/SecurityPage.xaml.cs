@@ -69,9 +69,15 @@ public sealed partial class SecurityPage : Page
 
         // Suspicious / foreign connections from live process list
         var rows = new List<ThreatRow>();
-        foreach (var proc in _vm.Processes)
+        // FIX: snapshot both collections before the first await — NetworkMonitorService
+        // updates Processes on the UI thread every 1.5 s and mutates the Connections list.
+        // Iterating the live collections across async GeoIP calls causes
+        // InvalidOperationException: "Collection was modified; enumeration operation may not execute."
+        var processSnapshot = _vm.Processes.ToList();
+        foreach (var proc in processSnapshot)
         {
-            foreach (var conn in proc.Connections)
+            var connSnapshot = proc.Connections.ToList();
+            foreach (var conn in connSnapshot)
             {
                 if (string.IsNullOrWhiteSpace(conn.RemoteAddress)
                  || conn.RemoteAddress == "0.0.0.0" || conn.RemoteAddress == "::")
