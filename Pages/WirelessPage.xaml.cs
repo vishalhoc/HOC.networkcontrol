@@ -231,6 +231,45 @@ public sealed partial class WirelessPage : Page
     }
 
     // ── Connect to network / profile (INCOMPLETE-002) ─────────────────────────
+    private async void OnConnectClicked(object sender, RoutedEventArgs e)
+    {
+        if (NetworkList.SelectedItem is not WifiNetwork selected) return;
+        
+        ConnectBtn.IsEnabled = false;
+        NetworkCount.Text = $"Connecting to {selected.Ssid}...";
+        try
+        {
+            // Use netsh wlan connect for open/saved networks
+            var result = await RunNetshAsync($"wlan connect name=\"{selected.Ssid}\" ssid=\"{selected.Ssid}\"");
+            
+            if (result.Contains("successfully", StringComparison.OrdinalIgnoreCase))
+            {
+                NetworkCount.Text = $"Connected to {selected.Ssid}";
+            }
+            else
+            {
+                // Network may need a password — open Windows native WiFi dialog
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "ms-availablenetworks:",
+                    UseShellExecute = true
+                };
+                System.Diagnostics.Process.Start(psi);
+                NetworkCount.Text = "Opened Windows WiFi connection dialog";
+            }
+        }
+        catch (Exception ex)
+        {
+            NetworkCount.Text = $"Connection failed: {ex.Message}";
+        }
+        finally
+        {
+            ConnectBtn.IsEnabled = true;
+            await Task.Delay(500);
+            await LoadNearbyNetworks(); // refresh list
+        }
+    }
+
     private async void OnConnectToProfile(object sender, RoutedEventArgs e)
     {
         string? profile = ProfileList.SelectedItem as string;
@@ -464,10 +503,5 @@ public sealed partial class WirelessPage : Page
     });
 
     private static Task RunElevatedAsync(string exe, string args) => Task.Run(() =>
-    {
-        if (exe.Equals("netsh", StringComparison.OrdinalIgnoreCase))
-            ElevatedRunner.RunNetsh(args);
-        else
-            ElevatedRunner.RunPowerShell(args);
-    });
+        ElevatedRunner.RunExecutable(exe, args));
 }

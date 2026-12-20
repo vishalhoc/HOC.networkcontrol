@@ -27,6 +27,8 @@ public class NetworkSpeedMonitorService : IDisposable
     // ConnectionKey -> (TotalUpload, TotalDownload)
     private readonly ConcurrentDictionary<string, (long Upload, long Download)> _totalConnectionData = new();
 
+    private DateTime _lastEtwEventTime = DateTime.Now;
+
     public event Action<Dictionary<int, NetworkSpeedInfo>, Dictionary<string, NetworkSpeedInfo>>? OnSpeedUpdated;
 
     public void StartMonitoring()
@@ -34,68 +36,58 @@ public class NetworkSpeedMonitorService : IDisposable
         if (_isRunning) return;
         _isRunning = true;
 
-        Task.Run(() =>
+        // ETW session loop — auto-restarts if session dies
+        Task.Run(async () =>
         {
-            try
+            var token = _cts.Token;
+            while (_isRunning && !token.IsCancellationRequested)
             {
-                // Kill any stale session from a previous crash (same name = Access Denied)
-                try { TraceEventSession.GetActiveSession("WinNetControl_NetworkMonitor")?.Stop(noThrow: true); } catch { }
-
-                using (_session = new TraceEventSession("WinNetControl_NetworkMonitor"))
+                try
                 {
-                    _session.EnableKernelProvider(KernelTraceEventParser.Keywords.NetworkTCPIP);
-                    
-                    _session.Source.Kernel.TcpIpSend += data =>
-                    {
-                        AddTraffic(data.ProcessID, "TCP", data.saddr.ToString(), data.sport, data.daddr.ToString(), data.dport, data.size, true);
-                    };
-                    
-                    _session.Source.Kernel.TcpIpRecv += data =>
-                    {
-                        AddTraffic(data.ProcessID, "TCP", data.daddr.ToString(), data.dport, data.saddr.ToString(), data.sport, data.size, false);
-                    };
+                    // Kill any stale session from a previous crash
+                    try { TraceEventSession.GetActiveSession("WinNetControl_NetworkMonitor")?.Stop(noThrow: true); } catch { }
 
-                    _session.Source.Kernel.UdpIpSend += data =>
+                    using (_session = new TraceEventSession("WinNetControl_NetworkMonitor"))
                     {
-                        AddTraffic(data.ProcessID, "UDP", data.saddr.ToString(), data.sport, data.daddr.ToString(), data.dport, data.size, true);
-                    };
-                    
-                    _session.Source.Kernel.UdpIpRecv += data =>
-                    {
-                        AddTraffic(data.ProcessID, "UDP", data.daddr.ToString(), data.dport, data.saddr.ToString(), data.sport, data.size, false);
-                    };
+                        _session.EnableKernelProvider(KernelTraceEventParser.Keywords.NetworkTCPIP);
 
-                    _session.Source.Kernel.TcpIpSendIPV6 += data =>
-                    {
-                        AddTraffic(data.ProcessID, "TCPv6", data.saddr.ToString(), data.sport, data.daddr.ToString(), data.dport, data.size, true);
-                    };
-                    
-                    _session.Source.Kernel.TcpIpRecvIPV6 += data =>
-                    {
-                        AddTraffic(data.ProcessID, "TCPv6", data.daddr.ToString(), data.dport, data.saddr.ToString(), data.sport, data.size, false);
-                    };
+                        _session.Source.Kernel.TcpIpSend += data =>
+                            AddTraffic(data.ProcessID, "TCP", data.saddr.ToString(), data.sport, data.daddr.ToString(), data.dport, data.size, true);
+                        _session.Source.Kernel.TcpIpRecv += data =>
+                            AddTraffic(data.ProcessID, "TCP", data.daddr.ToString(), data.dport, data.saddr.ToString(), data.sport, data.size, false);
+                        _session.Source.Kernel.UdpIpSend += data =>
+                            AddTraffic(data.ProcessID, "UDP", data.saddr.ToString(), data.sport, data.daddr.ToString(), data.dport, data.size, true);
+                        _session.Source.Kernel.UdpIpRecv += data =>
+                            AddTraffic(data.ProcessID, "UDP", data.daddr.ToString(), data.dport, data.saddr.ToString(), data.sport, data.size, false);
+                        _session.Source.Kernel.TcpIpSendIPV6 += data =>
+                            AddTraffic(data.ProcessID, "TCPv6", data.saddr.ToString(), data.sport, data.daddr.ToString(), data.dport, data.size, true);
+                        _session.Source.Kernel.TcpIpRecvIPV6 += data =>
+                            AddTraffic(data.ProcessID, "TCPv6", data.daddr.ToString(), data.dport, data.saddr.ToString(), data.sport, data.size, false);
+                        _session.Source.Kernel.UdpIpSendIPV6 += data =>
+                            AddTraffic(data.ProcessID, "UDPv6", data.saddr.ToString(), data.sport, data.daddr.ToString(), data.dport, data.size, true);
+                        _session.Source.Kernel.UdpIpRecvIPV6 += data =>
+                            AddTraffic(data.ProcessID, "UDPv6", data.daddr.ToString(), data.dport, data.saddr.ToString(), data.sport, data.size, false);
 
-                    _session.Source.Kernel.UdpIpSendIPV6 += data =>
-                    {
-                        AddTraffic(data.ProcessID, "UDPv6", data.saddr.ToString(), data.sport, data.daddr.ToString(), data.dport, data.size, true);
-                    };
-                    
-                    _session.Source.Kernel.UdpIpRecvIPV6 += data =>
-                    {
-                        AddTraffic(data.ProcessID, "UDPv6", data.daddr.ToString(), data.dport, data.saddr.ToString(), data.sport, data.size, false);
-                    };
-
-                    _session.Source.Process(); // Blocking call
+                        _lastEtwEventTime = DateTime.Now;
+                        _session.Source.Process(); // Blocking — returns when session stops
+                    }
                 }
-            }
-            catch (Exception ex)
-            {
-                try { System.IO.File.AppendAllText("network_error.log", $"[ETW] {DateTime.Now}: {ex.Message}\n{ex.StackTrace}\n"); } catch {}
-                Console.WriteLine($"ETW Session Error: {ex.Message}");
+                catch (OperationCanceledException) { break; }
+                catch (Exception ex)
+                {
+                    try { System.IO.File.AppendAllText("network_error.log", $"[ETW] {DateTime.Now}: {ex.Message}\n{ex.StackTrace}\n"); } catch { }
+                    System.Diagnostics.Debug.WriteLine($"[ETW] Session error: {ex.Message}");
+                }
+
+                if (!_isRunning || token.IsCancellationRequested) break;
+
+                // Wait 3 seconds before restarting
+                System.Diagnostics.Debug.WriteLine("[ETW] Restarting ETW session in 3s...");
+                try { await Task.Delay(3000, token); } catch { break; }
             }
         });
 
-        // Publisher loop
+        // Publisher loop — fires every 1 second
         Task.Run(async () =>
         {
             var token = _cts.Token;
@@ -110,6 +102,8 @@ public class NetworkSpeedMonitorService : IDisposable
     private void AddTraffic(int pid, string protocol, string localIp, int localPort, string remoteIp, int remotePort, int size, bool isUpload)
     {
         if (pid <= 0) return;
+        
+        _lastEtwEventTime = DateTime.Now;
 
         _currentIntervalData.AddOrUpdate(pid,
             addValueFactory: p => isUpload ? (size, 0) : (0, size),

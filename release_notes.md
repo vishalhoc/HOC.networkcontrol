@@ -1,24 +1,34 @@
-# WinNetControl v3.2.1
+# WinNetControl v3.4.0
 
-We're excited to release **WinNetControl v3.2.1**, which includes massive improvements to the **Local Network Scanner**. 
+A major release focused on professional-grade internet & network control, native Windows integration, stability, and UI/UX polish.
 
 ## What's New 🚀
 
-- **Advanced Device Fingerprinting** 🔍
-  The LAN Scanner can now reliably identify and categorize virtually any device on your network:
-  - **OUI Mac Address Matching**: Maps the MAC address of over 170+ common device manufacturers (Apple, Samsung, Amazon Echo, Raspberry Pi, TP-Link, Sony, Nintendo, and more) to properly identify iPhones, Smart TVs, IoT hardware, and consoles.
-  - **Multi-Probe Hostname Resolution**: No more missing hostnames! The scanner now runs parallel queries to quickly resolve device names via NetBIOS NBNS, mDNS PTR, Android `.local`, HTTP Banner Grabs, and standard Reverse DNS.
-  - **Android & IoT Device Support**: Explicitly detects Android phones and tablets on the network as well as smart home gear (Philips Hue, LIFX, Nest, Ring, Sonos).
+- **WFP Filters Manager (`Security → WFP Filters`)**
+  - Enumerates all live Windows Filtering Platform (BFE) filters via streaming `netsh wfp show state` XML with friendly Provider, Layer, SubLayer, and Field names.
+  - Native `fwpuclnt.dll` snapshot-backed **Enable / Disable**, **Permanent Delete**, and **Add Custom Block/Permit Filter** controls.
+  - Dynamic Provider/Layer filters, State/Action filters, pagination (`100/page`), details inspector, XML copy, JSON export, and **Re-enable All Disabled**.
 
-- **1-Click Dependency Installer** ⚙️
-  - Npcap missing? No problem. The Settings page now has a dedicated dependency section where you can download and silently install Npcap with a single click, complete with a real-time progress bar.
+- **Internet Fix & Repair Center (`Internet Fix`)**
+  - Live **5-stage Connectivity Pipeline** (`Adapter → Gateway → DNS Lookup → Public IP → HTTPS Web`) with automatic diagnosis hints and before/after verification.
+  - **4 smart repair modes**: Quick Internet Fix, Proxy & Kill-Switch Rescue, Restart Adapters & Services, and Deep TCP/IP Stack Repair (keeps firewall rules).
+  - 13 individual one-click fix tools including DNS switching (**Cloudflare / Google / Quad9 / DHCP**), Flush/Register DNS, ARP, NetBIOS, DHCP release/renew, WinHTTP/System proxy reset, and IPv6/Teredo reset.
 
-- **ARP Spoofing Capabilities** 🥷
-  - We've added the ability to **Cut** and **Restore** internet access for specific devices on your network using precise ARP Spoofing (via Npcap/SharpPcap). 
+- **Firewall Manager — Complete Rules Control**
+  - Shows **all existing Windows/system rules and WinNetControl rules** with live **Domain / Private / Public ON/OFF** status dots.
+  - Per-row **Enable / Disable toggle**, **Details inspector**, multi-dimensional filters (**Origin, Direction, Action, State**), full-field search, full **Allow/Block** rule builder, and **JSON/CSV export**.
 
-## Fixes & Improvements 🛠️
-- Device icons correctly adapt to the fingerprinted OS (📱 for phones, 📺 for TVs, 🍎 for Apple devices, etc).
-- Network Scanner UI list columns have been realigned and optimized for speed and clarity.
-- Updated to rely seamlessly on the high-performance `LibPcapLiveDevice` for network control tasks.
+- **Network Optimizer Upgrade**
+  - 4 one-click profiles (**Gaming / Low Ping**, **Max Throughput**, **Balanced**, **Restore Defaults**).
+  - **Congestion Provider** (`CUBIC` / `CTCP` / `Default`), **Initial RTO & SYN Retransmits**, live status readouts, batched Nagle toggle, and **Optimal MTU Discovery** with 1-click Apply.
 
-_Note: This is a standalone, single-file executable for 64-bit Windows systems. Simply download `WinNetControl.exe` and run!_
+- **Full Native System Tray & Windows Notifications**
+  - Native Win32 system tray icon with **left-click restore**, Explorer restart recovery, **close-to-tray** option, live speed header & tooltip, and rich right-click options menu (**Quick Open**, **Block New Apps**, **Minimize to Tray on Close**, **Start with Windows**, **Emergency Kill Switch**, **Flush DNS**, **Refresh**, **Restore Internet**, **Exit**).
+  - Switched in-app `InfoBar` popups to **native Windows notifications** with quiet-time support and 30-second deduplication.
+
+## Fixes & Stability 🛠️
+- **Connection Manager redesign:** Aligned columns, non-clipping app names & badges, distinct HTTP Inspector/Capture icons, decluttered **More ▾** overflow menu, `Active` / `Internet` / `Local` quick chips, new sort options (`Total Speed`, `Connections`, `Blocked First`), fixed `Foreign` IP filter (`172.*` bug), and preferred real NIC names over `Loopback`.
+- **Smooth connection & app list stability:** Hysteresis state machine for local/internet sockets, 3-tick process grace window, O(n) in-place diffing (`ReferenceEqualityComparer`), 1 KB/s quantized sort keys, `KeepScrollOffset`, and bare `ContentPresenter` templates.
+- **Top network meter:** Removed opacity blinking strobe, fixed the health dot to reflect real connectivity / Kill Switch status, added active/idle colors, peak tooltips, and click-to-open shortcuts.
+- **Eliminated blocked-app notification spam:** Guarded `ToggleSwitch.Toggled` during row virtualization, removed duplicate undo toast, baseline-seeded Dashboard alerts, and added global 30s deduplication.
+- **Critical service fixes:** Fixed `ElevatedRunner` pipe deadlocks and non-netsh executable routing (`ipconfig`, `route`, `reg.exe`, `arp`), `RoutingPage` route commands, `DiagnosticsPage` cross-thread crash & off-by-one, `DnsManagerPage` UDP receive hang, `OptimizerPage` `0xffffffff` throttling bug & race condition, `FirewallService` exact `RuleExists` match, and `DashboardPage` HTTPS public IP/ISP lookup (`ipwho.is`).

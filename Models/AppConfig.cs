@@ -18,6 +18,8 @@ public class AppConfig
     // Per-app blocking (both directions together - legacy)
     public List<string> BlockedApps { get; set; } = new();
 
+    public HashSet<string> TrustedApps { get; set; } = new();
+
     // Per-direction app blocking
     public List<string> BlockedAppsInbound  { get; set; } = new();
     public List<string> BlockedAppsOutbound { get; set; } = new();
@@ -52,6 +54,9 @@ public class AppConfig
     // Global blocking mode — auto-block any newly detected process
     public bool BlockNewApps { get; set; } = false;
 
+    // Scope for BlockNewApps: "All", "Third-Party Only", "Windows Services", "Windows Apps"
+    public string BlockNewAppsMode { get; set; } = "Third-Party Only";
+
     // App theme: "System" | "Light" | "Dark"
     public string AppTheme { get; set; } = "System";
 
@@ -61,6 +66,7 @@ public class AppConfig
 
     // Startup behaviour
     public bool StartMinimized { get; set; } = false;
+    public bool MinimizeToTrayOnClose { get; set; } = true;
 
     // Notifications
     public bool   NotifyOnBlock       { get; set; } = true;

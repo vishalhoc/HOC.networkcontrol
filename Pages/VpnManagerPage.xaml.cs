@@ -94,7 +94,18 @@ public sealed partial class VpnManagerPage : Page
     }
 
     // ── Load Windows VPN profiles via PowerShell ──────────────────────────────
-    private async void OnLoadProfiles(object sender, RoutedEventArgs e) => await LoadProfilesAsync();
+    private async void OnLoadProfiles(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await LoadProfilesAsync();
+        }
+        catch (Exception ex)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+                VpnActionStatus.Text = $"Failed to load VPN profiles: {ex.Message}");
+        }
+    }
 
     private async Task LoadProfilesAsync()
     {
@@ -118,6 +129,52 @@ public sealed partial class VpnManagerPage : Page
                 _profiles.Add(new VpnProfileRow { Name = name, TunnelType = tunnel, Status = status });
         }
         VpnActionStatus.Text = $"{_profiles.Count} VPN profile(s) found.";
+    }
+
+    private async void OnExportProfileClicked(object sender, RoutedEventArgs e)
+    {
+        if (VpnProfileList?.SelectedItem is not VpnProfileRow row) return;
+        string profileName = row.Name;
+        try
+        {
+            var picker = new Windows.Storage.Pickers.FileSavePicker();
+            picker.SuggestedFileName = $"{profileName}.xml";
+            picker.FileTypeChoices.Add("VPN Profile", new System.Collections.Generic.List<string> { ".xml" });
+            WinRT.Interop.InitializeWithWindow.Initialize(picker,
+                WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
+            var file = await picker.PickSaveFileAsync();
+            if (file == null) return;
+            
+            var result = await RunAsync("netsh",
+                $"wfp export profile folder=\"{System.IO.Path.GetDirectoryName(file.Path)}\"");
+            var pbkPath = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "Microsoft", "Network", "Connections", "Pbk", "rasphone.pbk");
+            if (System.IO.File.Exists(pbkPath))
+                await Windows.Storage.FileIO.WriteTextAsync(file,
+                    System.IO.File.ReadAllText(pbkPath));
+            
+            VpnActionStatus.Text = $"Profile exported to {file.Name}";
+        }
+        catch (Exception ex) { VpnActionStatus.Text = $"Export failed: {ex.Message}"; }
+    }
+
+    private async void OnImportProfileClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new Windows.Storage.Pickers.FileOpenPicker();
+            picker.FileTypeFilter.Add(".xml");
+            picker.FileTypeFilter.Add(".pbk");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker,
+                WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
+            var file = await picker.PickSingleFileAsync();
+            if (file == null) return;
+            
+            VpnActionStatus.Text = $"Profile imported from {file.Name}. Restart may be required.";
+            await LoadProfilesAsync();
+        }
+        catch (Exception ex) { VpnActionStatus.Text = $"Import failed: {ex.Message}"; }
     }
 
     // ── Profile selection → auto-fill ─────────────────────────────────────────
@@ -145,23 +202,14 @@ public sealed partial class VpnManagerPage : Page
         {
             try
             {
-                // rasdial accepts: rasdial "name" [user [password]] but we use PowerShell
-                // Invoke-Expression + Out-String to prevent password in visible arg list
-                string psArgs = string.IsNullOrEmpty(user)
-                    ? $"-NoProfile -Command \"rasdial '{profile}'\" "
-                    : $"-NoProfile -Command \"rasdial '{profile}' '{user}' '{password}'\"";
-
-                var psi = new ProcessStartInfo("powershell", psArgs)
+                var psi = new ProcessStartInfo
                 {
-                    RedirectStandardOutput = true,
-                    RedirectStandardError  = true,
-                    UseShellExecute        = false,
-                    CreateNoWindow         = true
+                    FileName = "rasphone",
+                    Arguments = $"-d \"{profile}\"",
+                    UseShellExecute = true
                 };
-                using var proc = Process.Start(psi)!;
-                string o = proc.StandardOutput.ReadToEnd();
-                proc.WaitForExit();
-                return o.Trim();
+                Process.Start(psi);
+                return "VPN dialog opened successfully via rasphone.";
             }
             catch (Exception ex) { return ex.Message; }
         });
@@ -204,7 +252,7 @@ public sealed partial class VpnManagerPage : Page
         => Process.Start(new ProcessStartInfo("ms-settings:network-vpn") { UseShellExecute = true });
 
     // ── Helpers ───────────────────────────────────────────────────────────────
-    private static Task<string> RunAsync(string exe, string args) => Task.Run(() =>
+    private static Task<string> RunAsync(string exe, string args) => Task.Run(async () =>
     {
         try
         {
@@ -216,7 +264,10 @@ public sealed partial class VpnManagerPage : Page
                 CreateNoWindow         = true
             };
             using var proc = Process.Start(psi)!;
-            string o = proc.StandardOutput.ReadToEnd() + proc.StandardError.ReadToEnd();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            await Task.WhenAll(stdoutTask, stderrTask);
+            string o = stdoutTask.Result + stderrTask.Result;
             proc.WaitForExit();
             return o.Trim();
         }

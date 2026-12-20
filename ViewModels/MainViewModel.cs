@@ -63,6 +63,64 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private static readonly int _ownPid =
         System.Diagnostics.Process.GetCurrentProcess().Id;
 
+    // ── Connection Hysteresis State Machine ──────────────────────────────────
+    // Professional debounce algorithm: connections must be MISSING from N
+    // consecutive netstat snapshots before being marked as disconnected.
+    // This eliminates rapid add/remove flicker for short-lived local sockets
+    // (loopback IPC, SQL named pipes, local HTTP, etc.) that appear/disappear
+    // every 1-2 ticks but are logically the same persistent connection.
+    //
+    // Thresholds are tuned per connection type:
+    //   • Local (loopback / RFC-1918 / link-local): 5 misses ≈ 7.5 s
+    //   • Internet (routable public IP):             2 misses ≈ 3.0 s
+    //
+    // Key format: "{pid}|{proto}|{localAddr}:{localPort}|{remoteAddr}:{remotePort}"
+    private readonly System.Collections.Generic.Dictionary<string, int> _connMissCount = new();
+    private readonly System.Collections.Generic.Dictionary<int, int> _procMissCount = new();
+
+    private const int LocalConnMissThreshold    = 5;   // ticks before local conn → disconnected
+    private const int InternetConnMissThreshold = 2;   // ticks before remote conn → disconnected
+    private const int ProcessMissThreshold      = 3;   // ticks (~4.5 s) before vanished app is removed
+
+    /// <summary>
+    /// Returns true when the remote endpoint is a local-network address
+    /// (loopback, RFC-1918 private, link-local, or empty/wildcard).
+    /// Used to apply a longer hysteresis window for local connections.
+    /// </summary>
+    private static bool IsLocalEndpoint(string remoteAddress)
+    {
+        if (string.IsNullOrWhiteSpace(remoteAddress) ||
+            remoteAddress is "0.0.0.0" or "::" or "*") return true;
+
+        if (!System.Net.IPAddress.TryParse(remoteAddress, out var ip)) return true;
+
+        if (System.Net.IPAddress.IsLoopback(ip)) return true;
+
+        // IPv4 private ranges (RFC 1918) and link-local (169.254.x.x)
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            byte[] b = ip.GetAddressBytes();
+            if (b[0] == 10) return true;
+            if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
+            if (b[0] == 192 && b[1] == 168) return true;
+            if (b[0] == 169 && b[1] == 254) return true;
+        }
+
+        // IPv6 ULA (fc00::/7) and link-local (fe80::/10)
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            byte[] b = ip.GetAddressBytes();
+            if ((b[0] & 0xFE) == 0xFC) return true;  // ULA fc00::/7
+            if (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) return true; // link-local
+        }
+
+        return false;
+    }
+
+    /// <summary>Stable fingerprint for the hysteresis dictionary.</summary>
+    private static string ConnStabilityKey(int pid, ProcessConnection c)
+        => $"{pid}|{c.Protocol}|{c.LocalAddress}:{c.LocalPort}|{c.RemoteAddress}:{c.RemotePort}";
+
     public MainViewModel()
     {
         CurrentConfig = ConfigService.Load();
@@ -71,6 +129,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _startWithWindows = CurrentConfig.StartWithWindows;
         _showOfflineBlockedApps = CurrentConfig.ShowOfflineBlockedApps;
         _blockNewApps = CurrentConfig.BlockNewApps;
+        _blockNewAppsMode = CurrentConfig.BlockNewAppsMode;
 
         _dispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
 
@@ -90,7 +149,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _speedMonitor.StartMonitoring();
 
         // Make sure firewall is enabled once at startup
-        System.Threading.Tasks.Task.Run(() => FirewallService.EnsureFirewallEnabled());
+        RunFirewallTask(() => FirewallService.EnsureFirewallEnabled());
 
         // Create offline phantom entries for blocked apps not yet seen
         CreatePhantomBlockedEntries();
@@ -107,6 +166,47 @@ public partial class MainViewModel : ObservableObject, IDisposable
         // IMP#11: Apply saved VT cache TTL from config
         if (CurrentConfig.VtCacheTtlDays > 0)
             _vtService.CacheTtl = TimeSpan.FromDays(CurrentConfig.VtCacheTtlDays);
+
+        // Startup safety: remove this app itself + critical Windows processes from
+        // BlockedApps so stale config entries never permanently break the system.
+        SanitizeBlockedAppsOnStartup();
+    }
+
+    // ── Process names that must NEVER appear in BlockedApps ──────────────────
+    private static readonly System.Collections.Generic.HashSet<string> _neverBlockNames =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            "WinNetControl",                          // ourselves
+            "lsass", "wininit", "winlogon", "csrss",
+            "smss", "services", "System", "Idle"
+        };
+
+    /// <summary>
+    /// Removes entries from BlockedApps that should never be blocked (the app
+    /// itself, core Windows processes). Cleans up orphaned firewall rules too.
+    /// Called once at startup so a bad config can never break connectivity.
+    /// </summary>
+    private void SanitizeBlockedAppsOnStartup()
+    {
+        var toRemove = CurrentConfig.BlockedApps
+            .Where(n => _neverBlockNames.Contains(n))
+            .ToList();
+
+        if (toRemove.Count == 0) return;
+
+        foreach (var name in toRemove)
+        {
+            CurrentConfig.BlockedApps.Remove(name);
+            CurrentConfig.BlockedAppsInbound.Remove(name);
+            CurrentConfig.BlockedAppsOutbound.Remove(name);
+            _networkMonitor.KnownBlockedNames.Remove(name);
+
+            // Remove orphaned firewall rules in background
+            string snap = name;
+            RunFirewallTask(() => FirewallService.UnblockApp(snap));
+        }
+
+        SaveConfig();
     }
 
     // ── Startup phantom entries ───────────────────────────────────────────────
@@ -137,6 +237,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
             }
         }
         ApplyFilterAndSort();
+        _blockedCount = Processes.Count(p => p.IsBlocked);
+        OnPropertyChanged(nameof(BlockedCountText));
     }
 
     // ── Network adapters ──────────────────────────────────────────────────────
@@ -176,9 +278,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public string GlobalUploadText        => FormatSpeed(GlobalUploadSpeed);
     public string GlobalDownloadText      => FormatSpeed(GlobalDownloadSpeed);
     public string GlobalTotalText         => FormatSize(GlobalTotalDataUsed);
+    private int _blockedCount = 0;
     public string GlobalTotalSentText     => FormatSize(GlobalTotalSent);
     public string GlobalTotalReceivedText => FormatSize(GlobalTotalReceived);
-    public string BlockedCountText        => $"{Processes.Count(p => p.IsBlocked)} blocked";
+    public string BlockedCountText        => $"{_blockedCount} blocked";
 
     partial void OnGlobalUploadSpeedChanged(double value)    => OnPropertyChanged(nameof(GlobalUploadText));
     partial void OnGlobalDownloadSpeedChanged(double value)  => OnPropertyChanged(nameof(GlobalDownloadText));
@@ -203,11 +306,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Triggers an immediate poll without waiting for the 1.5-second cycle.</summary>
     public void ForceRefresh() => _networkMonitor.ForceRefresh();
 
-    internal static string FormatSpeed(double kbps)
+    public static string FormatSpeed(double kbps)
     {
-        if (kbps >= 1024 * 1024) return $"{kbps / (1024.0 * 1024):F2} GB/s";
-        if (kbps >= 1024)        return $"{kbps / 1024.0:F1} MB/s";
-        return $"{kbps:F1} KB/s";
+        return kbps switch
+        {
+            >= 1_048_576 => $"{kbps / 1_048_576:F1} GB/s",
+            >= 1_024     => $"{kbps / 1_024:F1} MB/s",
+            _            => $"{kbps:F0} KB/s"
+        };
     }
 
     internal static string FormatSize(long bytes)
@@ -233,9 +339,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     public ObservableCollection<string> Filters { get; } = new()
-        { "All", "Windows System", "Windows App", "Windows Component", "Windows Service", "Third-Party App", "Blocked Only", "Phantom (Offline)" };
+        { "All", "Active Speed", "Internet Only", "Local Only", "Windows System", "Windows App", "Windows Component", "Windows Service", "Third-Party App", "Blocked Only", "Phantom (Offline)", "Suspicious", "Foreign" };
     public ObservableCollection<string> SortOptions { get; } = new()
-        { "Data Used (High-Low)", "Upload Speed", "Download Speed", "Name (A-Z)" };
+        { "Data Used (High-Low)", "Total Speed", "Upload Speed", "Download Speed", "Connections (Most)", "Blocked First", "Name (A-Z)" };
 
     private string _selectedFilter = "All";
     public string SelectedFilter
@@ -328,6 +434,37 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    // ── Block New Apps — scope/mode ───────────────────────────────────────────────
+    private string _blockNewAppsMode;
+    public string BlockNewAppsMode
+    {
+        get => _blockNewAppsMode;
+        set
+        {
+            if (SetProperty(ref _blockNewAppsMode, value))
+            {
+                CurrentConfig.BlockNewAppsMode = value;
+                SaveConfig();
+            }
+        }
+    }
+
+    private bool ShouldBlockNewApp(ProcessNetworkInfo p)
+    {
+        if (!BlockNewApps) return false;
+        if (p.IsSystemCritical) return false;                    // Never block critical Windows services
+        if (_neverBlockNames.Contains(p.ProcessName)) return false; // Never block self or core OS
+        if (string.IsNullOrWhiteSpace(p.ProcessPath)) return false;
+        return BlockNewAppsMode switch
+        {
+            "Third-Party Only" => p.AppType == "Third-Party App",
+            "Windows Services" => p.AppType == "Windows Service",
+            "Windows Apps"     => p.AppType == "Windows App" || p.AppType == "Windows Component",
+            "Windows System"   => p.AppType == "Windows System",
+            _                  => true   // "All" — block everything (except guards above)
+        };
+    }
+
     // ── Connections update handler ────────────────────────────────────────────
     private void OnConnectionsUpdated(System.Collections.Generic.IEnumerable<ProcessNetworkInfo> activeProcesses)
     {
@@ -353,6 +490,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
                     if (existingProc != null)
                     {
+                        _procMissCount.Remove(newProc.ProcessId);
+
                         // Track visibility change (phantom toggle affects filter)
                         if (existingProc.IsPhantom != newProc.IsPhantom)
                         {
@@ -367,32 +506,94 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         // Their connections are already correct from when they were active.
                         if (!existingProc.IsBlocked && !existingProc.IsPhantom)
                         {
-                            var newConnKeys = new System.Collections.Generic.HashSet<string>();
+                            // ── HYSTERESIS STATE MACHINE ─────────────────────────────────
+                            // Build a set of all connection fingerprints seen in THIS tick.
+                            var snapshotKeys = new System.Collections.Generic.HashSet<string>();
+                            foreach (var c in currentConns)
+                                snapshotKeys.Add(ConnStabilityKey(newProc.ProcessId, c));
+
+                            // ── PASS 1: Process connections that ARE in the current snapshot ──
                             foreach (var c in currentConns)
                             {
-                                string key = $"{c.Protocol}-{c.LocalPort}-{c.RemotePort}";
-                                newConnKeys.Add(key);
+                                string stabKey = ConnStabilityKey(newProc.ProcessId, c);
+
+                                // Reset miss counter — this connection is alive again
+                                _connMissCount.Remove(stabKey);
+
                                 var existing = existingProc.Connections.FirstOrDefault(
-                                    o => o.Protocol == c.Protocol && o.LocalPort == c.LocalPort && o.RemotePort == c.RemotePort);
+                                    o => o.Protocol    == c.Protocol   &&
+                                         o.LocalPort   == c.LocalPort  &&
+                                         o.RemotePort  == c.RemotePort &&
+                                         o.LocalAddress == c.LocalAddress);
+
                                 if (existing != null)
+                                {
+                                    // Re-activate if it was in the disconnecting window
+                                    if (!existing.IsActive || existing.DisconnectedAt != DateTime.MinValue)
+                                    {
+                                        existing.IsActive       = true;
+                                        existing.DisconnectedAt = DateTime.MinValue;
+                                    }
                                     existing.State = c.State;
+                                }
                                 else
                                 {
-                                    existingProc.Connections.Add(c);
+                                    // Truly new connection — insert at position 0 (top)
+                                    // so it appears immediately without a bottom→top jump.
+                                    c.DisconnectedAt = DateTime.MinValue;
+                                    c.IsActive       = true;
+                                    existingProc.Connections.Insert(0, c);
                                     EnrichGeoIp(c);
                                 }
                             }
 
-                            for (int j = existingProc.Connections.Count - 1; j >= 0; j--)
+                            // ── PASS 2: Process connections MISSING from snapshot ─────────
+                            // Use hysteresis: increment miss count; only mark disconnected
+                            // after the threshold for that connection type is reached.
+                            // This prevents short-lived local sockets from flickering.
+                            for (int j = 0; j < existingProc.Connections.Count; j++)
                             {
-                                var o   = existingProc.Connections[j];
-                                string key = $"{o.Protocol}-{o.LocalPort}-{o.RemotePort}";
-                                if (!newConnKeys.Contains(key))
-                                    existingProc.Connections.RemoveAt(j);
+                                var o       = existingProc.Connections[j];
+                                string stabKey = ConnStabilityKey(existingProc.ProcessId, o);
+
+                                if (snapshotKeys.Contains(stabKey)) continue;   // still alive
+                                if (o.DisconnectedAt != DateTime.MinValue)  continue;   // already in grace period
+                                if (o.IsPinned)                            continue;   // pinned — never auto-disconnect
+
+                                // Increment consecutive-miss counter
+                                _connMissCount.TryGetValue(stabKey, out int misses);
+                                misses++;
+                                _connMissCount[stabKey] = misses;
+
+                                // Choose threshold based on remote endpoint type
+                                bool isLocal = IsLocalEndpoint(o.RemoteAddress);
+                                int threshold = isLocal
+                                    ? LocalConnMissThreshold      // 5 ticks ≈ 7.5 s
+                                    : InternetConnMissThreshold;  // 2 ticks ≈ 3.0 s
+
+                                if (misses >= threshold)
+                                {
+                                    // Threshold reached — transition to DISCONNECTED state
+                                    _connMissCount.Remove(stabKey);   // clean up counter
+                                    o.IsActive       = false;
+                                    o.DisconnectedAt = DateTime.Now;  // starts 8 s removal grace
+
+                                    // Update state badge to reflect closure
+                                    string ns = o.NormalizedState;
+                                    if (ns is "ESTABLISHED" or "SYN_SENT" or "SYN_RCVD" or "OBSERVED")
+                                        o.State = "CLOSED";
+                                    else if (ns is "LISTEN" or "LISTENING")
+                                        o.State = "CLOSED";
+                                    // CLOSE_WAIT / TIME_WAIT / FIN_WAIT — preserve their OS state
+                                }
+                                // else: still within debounce window — connection stays VISIBLE
+                                // and IsActive remains true (no visual change to the user)
                             }
 
                             existingProc.RefreshConnectionStats();
                         }
+
+
                     }
                     else
                     {
@@ -418,7 +619,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                             newProc.BlockOutbound = true;
                         }
 
-                        if (!isBlocked && BlockNewApps && !string.IsNullOrWhiteSpace(newProc.ProcessPath))
+                        if (!isBlocked && ShouldBlockNewApp(newProc))
                         {
                             newProc.IsBlocked    = true;
                             newProc.BlockInbound  = true;
@@ -428,7 +629,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                             CurrentConfig.BlockedAppsOutbound.Add(name);
                             _networkMonitor.KnownBlockedNames.Add(name);
                             string snapPath = newProc.ProcessPath;
-                            System.Threading.Tasks.Task.Run(() => FirewallService.BlockApp(name, snapPath, true, true));
+                            RunFirewallTask(() => FirewallService.BlockApp(name, snapPath, true, true));
                         }
                         else if (!isBlocked)
                         {
@@ -484,18 +685,38 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         {
                             string snapPath = newProc.ProcessPath;
                             bool snapIn = newProc.BlockInbound, snapOut = newProc.BlockOutbound;
-                            System.Threading.Tasks.Task.Run(() =>
+                            RunFirewallTask(() =>
                                 FirewallService.BlockApp(name, snapPath, snapIn, snapOut));
                         }
                     }
                 }
 
-                // Remove dead non-blocked non-phantom processes
+                // Remove dead non-blocked non-phantom processes ONLY after hysteresis threshold
+                // so transient netstat gaps never blink an entire app row out and back in.
                 for (int i = Processes.Count - 1; i >= 0; i--)
                 {
                     var p = Processes[i];
-                    if (!existingPids.Contains(p.ProcessId) && !p.IsBlocked && !p.IsPhantom)
+                    if (existingPids.Contains(p.ProcessId))
                     {
+                        _procMissCount.Remove(p.ProcessId);
+                        continue;
+                    }
+                    if (!p.IsBlocked && !p.IsPhantom)
+                    {
+                        int misses = _procMissCount.TryGetValue(p.ProcessId, out int m) ? m + 1 : 1;
+                        if (misses < ProcessMissThreshold)
+                        {
+                            _procMissCount[p.ProcessId] = misses;
+                            continue; // Keep smoothly visible during grace window
+                        }
+
+                        _procMissCount.Remove(p.ProcessId);
+                        // Clean up hysteresis counters for this process's connections
+                        string pidPrefix = $"{p.ProcessId}|";
+                        foreach (var k in System.Linq.Enumerable.ToList(
+                            System.Linq.Enumerable.Where(_connMissCount, kv => kv.Key.StartsWith(pidPrefix))))
+                            _connMissCount.Remove(k.Key);
+
                         Processes.RemoveAt(i);
                         anyStructuralChange = true;
                     }
@@ -508,16 +729,21 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
                 LastRefreshed = DateTime.Now;
                 OnPropertyChanged(nameof(LastRefreshedText));
-                if (anyStructuralChange) OnPropertyChanged(nameof(BlockedCountText));
+                if (anyStructuralChange) 
+                {
+                    _blockedCount = Processes.Count(p => p.IsBlocked);
+                    OnPropertyChanged(nameof(BlockedCountText));
+                }
 
-                // Speed-sort throttle: re-sorting every 1.5 s causes continuous Move() calls
-                // on FilteredProcesses → animation on every tick → visible jitter.
-                // Structural changes always sort immediately; speed re-sort is capped to every 4 s.
+                // Speed-sort throttle: re-sorting every tick causes continuous Move() calls
+                // on FilteredProcesses → visible row hopping. Structural adds/removes update
+                // immediately in-place; dynamic speed/data re-sorts run every 6th tick (~9 s).
                 _speedSortTickCount++;
                 bool speedSort = (SelectedSort == "Upload Speed" ||
                                   SelectedSort == "Download Speed" ||
+                                  SelectedSort == "Total Speed" ||
                                   SelectedSort == "Data Used (High-Low)") &&
-                                  _speedSortTickCount % 3 == 0; // every 3rd tick ≈ 4.5 s
+                                  _speedSortTickCount % 6 == 0;
                 if (anyStructuralChange || speedSort)
                     ApplyFilterAndSort();
             }
@@ -546,12 +772,25 @@ public partial class MainViewModel : ObservableObject, IDisposable
             query = query.Where(p => !p.IsPhantom);
 
         if (!string.IsNullOrWhiteSpace(SearchText))
-            query = query.Where(p => p.ProcessName.Contains(SearchText, StringComparison.OrdinalIgnoreCase));
+            query = query.Where(p => MatchesSearch(p, SearchText));
 
         if (SelectedFilter == "Blocked Only")
             query = query.Where(p => p.IsBlocked);
         else if (SelectedFilter == "Phantom (Offline)")
             query = query.Where(p => p.IsPhantom);
+        else if (SelectedFilter == "Suspicious")
+            query = query.Where(p => p.IsSuspicious);
+        else if (SelectedFilter == "Active Speed")
+            query = query.Where(p => p.UploadSpeed > 1 || p.DownloadSpeed > 1);
+        else if (SelectedFilter == "Internet Only" || SelectedFilter == "Foreign")
+            query = query.Where(p => p.Connections.Any(c =>
+                !string.IsNullOrEmpty(c.RemoteAddress) &&
+                c.RemoteAddress != "*" &&
+                c.RemoteAddress != "0.0.0.0" &&
+                c.RemoteAddress != "::" &&
+                !IsLocalEndpoint(c.RemoteAddress)));
+        else if (SelectedFilter == "Local Only")
+            query = query.Where(p => p.Connections.Count > 0 && p.Connections.All(c => IsLocalEndpoint(c.RemoteAddress)));
         else if (SelectedFilter != "All")
             query = query.Where(p => p.AppType == SelectedFilter);
 
@@ -565,21 +804,21 @@ public partial class MainViewModel : ObservableObject, IDisposable
             query = query.Where(p => p.Connections.Any(c => c.Protocol.StartsWith("TCP", StringComparison.OrdinalIgnoreCase))
                                   && p.Connections.Any(c => c.Protocol.StartsWith("UDP", StringComparison.OrdinalIgnoreCase)));
 
+        // Quantize speed sort keys to 1 KB/s buckets so tiny sub-KB noise never swaps rows.
         IOrderedEnumerable<ProcessNetworkInfo> orderedQuery = SelectedSort switch
         {
             "Data Used (High-Low)" => query.OrderByDescending(p => p.IsPinned).ThenByDescending(p => p.TotalDataUsed),
-            "Upload Speed"         => query.OrderByDescending(p => p.IsPinned).ThenByDescending(p => p.UploadSpeed),
-            "Download Speed"       => query.OrderByDescending(p => p.IsPinned).ThenByDescending(p => p.DownloadSpeed),
+            "Total Speed"          => query.OrderByDescending(p => p.IsPinned).ThenByDescending(p => (long)((p.UploadSpeed + p.DownloadSpeed) / 1024.0)).ThenByDescending(p => p.TotalDataUsed),
+            "Upload Speed"         => query.OrderByDescending(p => p.IsPinned).ThenByDescending(p => (long)(p.UploadSpeed / 1024.0)).ThenByDescending(p => p.TotalDataUsed),
+            "Download Speed"       => query.OrderByDescending(p => p.IsPinned).ThenByDescending(p => (long)(p.DownloadSpeed / 1024.0)).ThenByDescending(p => p.TotalDataUsed),
+            "Connections (Most)"   => query.OrderByDescending(p => p.IsPinned).ThenByDescending(p => p.ConnectionCount).ThenByDescending(p => p.TotalDataUsed),
+            "Blocked First"        => query.OrderByDescending(p => p.IsPinned).ThenByDescending(p => p.IsBlocked).ThenByDescending(p => p.TotalDataUsed),
             _                      => query.OrderByDescending(p => p.IsPinned).ThenBy(p => p.ProcessName)
         };
 
         var sortedList = orderedQuery.ToList();
 
-        // FLICKER FIX: if the resulting sorted list is already identical to FilteredProcesses
-        // (same items in same order), skip all ObservableCollection mutations entirely.
-        // Each Insert/Move/Remove fires CollectionChanged which causes the ListView to
-        // re-render. On a 1.5-second tick with nothing changing this was causing constant
-        // visual shimmer. Reference-equality is O(n) and extremely fast.
+        // Fast O(n) no-op guard: if exact same items in exact same order, touch nothing.
         if (sortedList.Count == FilteredProcesses.Count)
         {
             bool identical = true;
@@ -589,26 +828,83 @@ public partial class MainViewModel : ObservableObject, IDisposable
             }
             if (identical)
             {
-                // Still update TopConsumers (it uses TotalDataUsed which changes every tick)
                 UpdateTopConsumers();
                 return;
             }
         }
 
-        // Apply minimum-diff update to avoid full ListView rebuild
+        // True O(n) in-place diff using ReferenceEquality:
+        // 1. Remove only items no longer in sortedList (preserves all other Expander containers).
+        var desiredSet = new System.Collections.Generic.HashSet<ProcessNetworkInfo>(
+            sortedList, System.Collections.Generic.ReferenceEqualityComparer.Instance);
         for (int i = FilteredProcesses.Count - 1; i >= 0; i--)
-            if (!sortedList.Contains(FilteredProcesses[i]))
+        {
+            if (!desiredSet.Contains(FilteredProcesses[i]))
                 FilteredProcesses.RemoveAt(i);
+        }
+
+        // 2. Insert new items or move only out-of-position items (zero Clear(), zero whole-list refresh).
+        var posMap = new System.Collections.Generic.Dictionary<ProcessNetworkInfo, int>(
+            FilteredProcesses.Count, System.Collections.Generic.ReferenceEqualityComparer.Instance);
+        for (int i = 0; i < FilteredProcesses.Count; i++)
+            posMap[FilteredProcesses[i]] = i;
 
         for (int i = 0; i < sortedList.Count; i++)
         {
             var item = sortedList[i];
-            int cur  = FilteredProcesses.IndexOf(item);
-            if (cur == -1) FilteredProcesses.Insert(i, item);
-            else if (cur != i) FilteredProcesses.Move(cur, i);
+            if (i < FilteredProcesses.Count && ReferenceEquals(FilteredProcesses[i], item))
+                continue;
+
+            if (posMap.TryGetValue(item, out int cur))
+            {
+                if (cur != i)
+                {
+                    FilteredProcesses.Move(cur, i);
+                    // Update shifted positions in map
+                    int lo = Math.Min(cur, i), hi = Math.Max(cur, i);
+                    for (int k = lo; k <= hi; k++)
+                        posMap[FilteredProcesses[k]] = k;
+                }
+            }
+            else
+            {
+                FilteredProcesses.Insert(i, item);
+                for (int k = i; k < FilteredProcesses.Count; k++)
+                    posMap[FilteredProcesses[k]] = k;
+            }
         }
 
         UpdateTopConsumers();
+    }
+
+    private bool MatchesSearch(ProcessNetworkInfo p, string query)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return true;
+        query = query.Trim().ToLowerInvariant();
+        
+        if (p.ProcessName.ToLowerInvariant().Contains(query)) return true;
+        
+        if (p.Connections.Any(c =>
+            (c.RemoteAddress?.ToLowerInvariant().Contains(query) ?? false) ||
+            (c.GeoCountry?.ToLowerInvariant().Contains(query) ?? false) ||
+            c.RemotePort.ToString() == query ||
+            c.LocalPort.ToString() == query))
+            return true;
+        
+        return false;
+    }
+
+    public bool IsTrusted(ProcessNetworkInfo p) 
+        => CurrentConfig.TrustedApps.Contains(p.ProcessName);
+
+    public void ToggleTrust(ProcessNetworkInfo p)
+    {
+        if (CurrentConfig.TrustedApps.Contains(p.ProcessName))
+            CurrentConfig.TrustedApps.Remove(p.ProcessName);
+        else
+            CurrentConfig.TrustedApps.Add(p.ProcessName);
+        p.IsTrusted = CurrentConfig.TrustedApps.Contains(p.ProcessName);
+        SaveConfig();
     }
 
     private void UpdateTopConsumers()
@@ -633,6 +929,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public void ToggleBlock(ProcessNetworkInfo process, bool? blockInbound = null, bool? blockOutbound = null)
     {
         if (process == null) return;
+
+        // Refuse to block system-critical processes (DNS, DHCP, etc.)
+        if ((process.IsSystemCritical || _neverBlockNames.Contains(process.ProcessName)) && !process.IsBlocked)
+        {
+            if (App.MainWindow is MainWindow mw)
+                mw.ShowToast("Cannot Block This Process",
+                    $"'{process.ProcessName}' is a protected process and cannot be blocked.");
+            return;
+        }
 
         string name = process.ProcessName;
         string path = process.ProcessPath;
@@ -664,7 +969,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 _networkMonitor.KnownBlockedNames.Add(name);
 
                 if (!string.IsNullOrWhiteSpace(path))
-                    System.Threading.Tasks.Task.Run(() =>
+                    RunFirewallTask(() =>
                     {
                         try { FirewallService.BlockApp(name, path, doIn, doOut); }
                         finally { lock (_blockingInProgress) _blockingInProgress.Remove(name); }
@@ -682,7 +987,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 CurrentConfig.BlockedAppsOutbound.Remove(name);
                 _networkMonitor.KnownBlockedNames.Remove(name);
 
-                System.Threading.Tasks.Task.Run(() =>
+                RunFirewallTask(() =>
                 {
                     try { FirewallService.UnblockApp(name); }
                     finally { lock (_blockingInProgress) _blockingInProgress.Remove(name); }
@@ -699,6 +1004,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             throw;
         }
 
+        _blockedCount += process.IsBlocked ? 1 : -1;
         OnPropertyChanged(nameof(BlockedCountText));
         SaveConfig();
     }
@@ -711,7 +1017,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
         string path = process.ProcessPath;
         bool   val  = process.BlockInbound;
 
+        bool wasBlocked = process.IsBlocked;
         process.IsBlocked = process.BlockInbound || process.BlockOutbound;
+        if (wasBlocked != process.IsBlocked) {
+            _blockedCount += process.IsBlocked ? 1 : -1;
+        }
 
         if (process.IsBlocked)
         {
@@ -732,7 +1042,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         SaveConfig();
 
         if (string.IsNullOrWhiteSpace(path)) return;
-        System.Threading.Tasks.Task.Run(() =>
+        RunFirewallTask(() =>
         {
             if (val) FirewallService.BlockAppInbound(name, path);
             else     FirewallService.UnblockAppInbound(name);
@@ -747,7 +1057,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
         string path = process.ProcessPath;
         bool   val  = process.BlockOutbound;
 
+        bool wasBlocked = process.IsBlocked;
         process.IsBlocked = process.BlockInbound || process.BlockOutbound;
+        if (wasBlocked != process.IsBlocked) {
+            _blockedCount += process.IsBlocked ? 1 : -1;
+        }
 
         if (process.IsBlocked)
         {
@@ -768,7 +1082,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         SaveConfig();
 
         if (string.IsNullOrWhiteSpace(path)) return;
-        System.Threading.Tasks.Task.Run(() =>
+        RunFirewallTask(() =>
         {
             if (val) FirewallService.BlockAppOutbound(name, path);
             else     FirewallService.UnblockAppOutbound(name);
@@ -812,7 +1126,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         if (connection.IsBlocked)
         {
-            System.Threading.Tasks.Task.Run(() =>
+            RunFirewallTask(() =>
                 FirewallService.BlockConnection(procPath, remoteAddr, remotePort, localPort, doIn, doOut));
 
             var rec = CurrentConfig.BlockedConnections.FirstOrDefault(r =>
@@ -831,7 +1145,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
         else
         {
-            System.Threading.Tasks.Task.Run(() =>
+            RunFirewallTask(() =>
                 FirewallService.UnblockConnection(procPath, remoteAddr, remotePort, localPort));
             CurrentConfig.BlockedConnections.RemoveAll(r =>
                 r.ProcessName == procName && r.RemoteAddress == remoteAddr &&
@@ -1061,7 +1375,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     }
                 }
 
-                // Update connection speeds, age out stale ones
+                // ── Per-connection speed (EMA smoothed) + age-out ────────────────
+                // Track whether the sort order meaningfully changed this tick
+                // so we can skip Move() calls on quiet ticks.
+                int prevCount = process.Connections.Count;
+
                 for (int i = process.Connections.Count - 1; i >= 0; i--)
                 {
                     var conn    = process.Connections[i];
@@ -1069,29 +1387,76 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
                     if (connSpeedData.TryGetValue(cKey, out var cs) && (cs.UploadSpeedKBps > 0 || cs.DownloadSpeedKBps > 0))
                     {
-                        conn.UploadSpeed = cs.UploadSpeedKBps; conn.DownloadSpeed = cs.DownloadSpeedKBps;
+                        // EMA smoothing per connection — same alpha as process-level smoothing
+                        conn.UploadSpeed   = EmaAlpha * cs.UploadSpeedKBps   + (1 - EmaAlpha) * conn.UploadSpeed;
+                        conn.DownloadSpeed = EmaAlpha * cs.DownloadSpeedKBps + (1 - EmaAlpha) * conn.DownloadSpeed;
                         conn.TotalDataUsed = cs.TotalUploadBytes + cs.TotalDownloadBytes;
-                        conn.LastActiveTime = DateTime.Now; conn.IsActive = true;
+                        conn.LastActiveTime = DateTime.Now;
+                        conn.IsActive = true;
                         if (conn.State == "Inactive") conn.State = "Observed";
                     }
-                    else { conn.UploadSpeed = 0; conn.DownloadSpeed = 0; }
+                    else
+                    {
+                        // Decay speed toward 0 with EMA rather than snapping to 0
+                        // — prevents visible speed flash when packets arrive in bursts
+                        conn.UploadSpeed   = conn.UploadSpeed   * (1 - EmaAlpha);
+                        conn.DownloadSpeed = conn.DownloadSpeed * (1 - EmaAlpha);
+                        // Snap to zero below noise floor
+                        if (conn.UploadSpeed   < 0.5) conn.UploadSpeed   = 0;
+                        if (conn.DownloadSpeed < 0.5) conn.DownloadSpeed = 0;
+                    }
 
                     double ageSeconds = (DateTime.Now - conn.LastActiveTime).TotalSeconds;
-                    // Don't age out pinned connections
                     if (!conn.IsPinned)
                     {
-                        if (ageSeconds > 60) process.Connections.RemoveAt(i);
-                        else if (ageSeconds > 2) { conn.IsActive = false; if (conn.State == "Observed") conn.State = "Inactive"; }
+                        bool isExplicitlyDisconnected = conn.DisconnectedAt != DateTime.MinValue;
+
+                        if (isExplicitlyDisconnected)
+                        {
+                            // Connection was explicitly removed from OS socket table.
+                            // Keep it visible for the grace period, then remove.
+                            double disconnectAge = (DateTime.Now - conn.DisconnectedAt).TotalSeconds;
+                            if (disconnectAge >= 8.0)
+                                process.Connections.RemoveAt(i);
+                            // else: keep it; it's in the fade-out window (opacity=0.4 from IsActive=false)
+                        }
+                        else if (ageSeconds > 120)
+                        {
+                            // Fallback: connection never explicitly closed but went totally silent
+                            // (e.g. UDP socket abandoned, or ETW missed the close event)
+                            process.Connections.RemoveAt(i);
+                        }
+                        else if (ageSeconds > 5 && conn.IsActive)
+                        {
+                            // No ETW traffic for 5 s — mark visually inactive but keep in list
+                            conn.IsActive = false;
+                            if (conn.State == "Observed") conn.State = "Inactive";
+                        }
                     }
                 }
 
-                // Sort connections: pinned → most data used
-                var sortedConns = process.Connections.OrderByDescending(c => c.IsPinned).ThenByDescending(c => c.TotalDataUsed).ToList();
-                for (int i = 0; i < sortedConns.Count; i++)
+                // ── Sort: pinned → active+speed → data used → last active → disconnected last ──
+                // Throttle: only re-sort when count changed OR every 4th speed tick (~6 s)
+                bool countChanged = process.Connections.Count != prevCount;
+                bool periodicSort = (_speedSortTickCount % 4 == 0);
+                if (countChanged || periodicSort)
                 {
-                    int cur = process.Connections.IndexOf(sortedConns[i]);
-                    if (cur != i) process.Connections.Move(cur, i);
+                    var sorted = process.Connections
+                        .OrderByDescending(c => c.IsPinned)
+                        // Disconnected connections sink to the bottom of the sorted order
+                        .ThenBy(c => c.DisconnectedAt != DateTime.MinValue)
+                        .ThenByDescending(c => c.UploadSpeed + c.DownloadSpeed)
+                        .ThenByDescending(c => c.TotalDataUsed)
+                        .ThenByDescending(c => c.LastActiveTime)
+                        .ToList();
+
+                    for (int i = 0; i < sorted.Count; i++)
+                    {
+                        int cur = process.Connections.IndexOf(sorted[i]);
+                        if (cur != i) process.Connections.Move(cur, i);
+                    }
                 }
+
             }
 
             // Update speed ratios for all processes (mini speed bars)
@@ -1101,12 +1466,20 @@ public partial class MainViewModel : ObservableObject, IDisposable
             GlobalUploadSpeed   = totalUp;
             GlobalDownloadSpeed = totalDown;
             // Exclude phantoms from total data (they have no real traffic)
-            var nonPhantoms = Processes.Where(p => !p.IsPhantom).ToList();
-            GlobalTotalDataUsed  = nonPhantoms.Sum(p => p.TotalDataUsed);
-            GlobalTotalSent     = nonPhantoms.Sum(p =>
-                speedData.TryGetValue(p.ProcessId, out var si) ? si.TotalUploadBytes   : 0L);
-            GlobalTotalReceived = nonPhantoms.Sum(p =>
-                speedData.TryGetValue(p.ProcessId, out var si) ? si.TotalDownloadBytes : 0L);
+            long used = 0, sent = 0, recv = 0;
+            foreach (var p in Processes)
+            {
+                if (p.IsPhantom) continue;
+                used += p.TotalDataUsed;
+                if (speedData.TryGetValue(p.ProcessId, out var si))
+                {
+                    sent += si.TotalUploadBytes;
+                    recv += si.TotalDownloadBytes;
+                }
+            }
+            GlobalTotalDataUsed = used;
+            GlobalTotalSent     = sent;
+            GlobalTotalReceived = recv;
             // Note: speed-based re-sort is handled by the throttle in OnConnectionsUpdated
         });
     }
@@ -1244,14 +1617,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private static void ShowDataLimitToast(string processName, long usedBytes, long limitBytes)
     {
-        // Best-effort: append to a notification log; full toast integration requires MSIX
-        try
+        double usedMB = usedBytes / (1024.0 * 1024);
+        double limitMB = limitBytes / (1024.0 * 1024);
+        System.Diagnostics.Debug.WriteLine($"[DataLimit] {processName}: {usedMB:F0} MB / {limitMB:F0} MB");
+
+        var mainWindow = App.MainWindow as MainWindow;
+        if (mainWindow != null)
         {
-            string msg = $"[{DateTime.Now:HH:mm:ss}] DATA LIMIT: '{processName}' used {usedBytes / (1024.0 * 1024):F1} MB of {limitBytes / (1024.0 * 1024):F0} MB limit\n";
-            System.IO.File.AppendAllText(
-                System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data_limits.log"), msg);
+            mainWindow.DispatcherQueue.TryEnqueue(() => 
+                mainWindow.AddAlert("Data Limit Reached", $"{processName} has used {usedMB:F0} MB (limit: {limitMB:F0} MB)", "\uE7BA", "#EF4444")
+            );
         }
-        catch { }
     }
 
     // ── New-app alert toast (#30) ─────────────────────────────────────────────
@@ -1260,15 +1636,29 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         // Only alert once per app per session
         if (!_toastedApps.Add(processName)) return;
-        try
+        
+        System.Diagnostics.Debug.WriteLine($"[NewApp] Detected: {processName}");
+        var mainWindow = App.MainWindow as MainWindow;
+        if (mainWindow != null)
         {
-            string shortPath = string.IsNullOrEmpty(path) ? "unknown path"
-                : System.IO.Path.GetFileName(path);
-            string msg = $"[{DateTime.Now:HH:mm:ss}] NEW APP: '{processName}' ({shortPath}) accessed the network\n";
-            System.IO.File.AppendAllText(
-                System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "new_apps.log"), msg);
+            mainWindow.DispatcherQueue.TryEnqueue(() => 
+                mainWindow.AddAlert("New Network App", $"{processName} is accessing the network for the first time", "\uE7EF", "#0078D4")
+            );
         }
-        catch { }
+    }
+
+    private void RunFirewallTask(Action action)
+    {
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            try { action(); }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Firewall] operation failed: {ex.Message}");
+                _dispatcherQueue?.TryEnqueue(() => 
+                    (App.MainWindow as MainWindow)?.AddAlert("Firewall Error", ex.Message, "\uE7BA", "#EF4444"));
+            }
+        }, AppToken);
     }
 
     // ── Geo-IP enrichment (#18) ───────────────────────────────────────────────
@@ -1287,7 +1677,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             string label = await WinNetControl.Core.GeoIpService.GetCountryLabelAsync(ip);
             if (!string.IsNullOrEmpty(label))
                 _dispatcherQueue?.TryEnqueue(() => conn.GeoCountry = label);
-        });
+        }, AppToken);
     }
 
     // Imp#24: cancel background work and release resources on app exit

@@ -25,6 +25,21 @@ public sealed partial class NetworkMapWindow : Window
 {
     private ProcessNetworkInfo? _process;
 
+    private static readonly SolidColorBrush _dotGridBrush = CreateFrozenDotBrush();
+    private static SolidColorBrush CreateFrozenDotBrush()
+    {
+        var b = new SolidColorBrush(Color.FromArgb(18, 150, 150, 150));
+        return b;
+    }
+
+    private Dictionary<string, SolidColorBrush> _brushCache = new();
+    private SolidColorBrush GetBrush(string hex)
+    {
+        if (!_brushCache.TryGetValue(hex, out var brush))
+            _brushCache[hex] = brush = new SolidColorBrush(HexColor(hex));
+        return brush;
+    }
+
     // ── Layout constants ────────────────────────────────────────────────────
     private const double NodeW   = 156;
     private const double NodeH   = 68;
@@ -342,7 +357,7 @@ public sealed partial class NetworkMapWindow : Window
             var l = new Line
             {
                 X1 = x1, Y1 = y1, X2 = x2, Y2 = y2,
-                Stroke          = new SolidColorBrush(HexColor(color)),
+                Stroke          = GetBrush(color),
                 StrokeThickness = 1,
                 StrokeDashArray = new DoubleCollection { 4, 3 },
                 Opacity = 0.45
@@ -359,7 +374,7 @@ public sealed partial class NetworkMapWindow : Window
             {
                 Text       = text,
                 FontSize   = 10,
-                Foreground = new SolidColorBrush(HexColor(color)),
+                Foreground = GetBrush(color),
                 Opacity    = 0.75
             };
             Canvas.SetLeft(tb, x);
@@ -371,7 +386,6 @@ public sealed partial class NetworkMapWindow : Window
     private void DrawDotGrid(double canvasH)
     {
         const double spacing = 28;
-        var dotColor = Color.FromArgb(18, 150, 150, 150);
         for (double gx = spacing; gx < MapCanvas.Width;  gx += spacing)
         for (double gy = spacing; gy < canvasH;           gy += spacing)
         {
@@ -379,7 +393,7 @@ public sealed partial class NetworkMapWindow : Window
             {
                 Width  = 1.5,
                 Height = 1.5,
-                Fill   = new SolidColorBrush(dotColor)
+                Fill   = _dotGridBrush
             };
             Canvas.SetLeft(dot, gx);
             Canvas.SetTop(dot,  gy);
@@ -395,13 +409,14 @@ public sealed partial class NetworkMapWindow : Window
                           string statusColor, string statusText, string tooltip = "")
     {
         var nodeColor = HexColor(statusColor);
+        var brush = GetBrush(statusColor);
         var border = new Border
         {
             Width           = NodeW,
             Height          = NodeH,
             CornerRadius    = new CornerRadius(10),
             BorderThickness = new Thickness(1.5),
-            BorderBrush     = new SolidColorBrush(nodeColor),
+            BorderBrush     = brush,
             Background      = new SolidColorBrush(
                 Color.FromArgb(18, nodeColor.R, nodeColor.G, nodeColor.B)),
         };
@@ -416,7 +431,7 @@ public sealed partial class NetworkMapWindow : Window
         {
             Glyph             = icon,
             FontSize          = 18,
-            Foreground        = new SolidColorBrush(nodeColor),
+            Foreground        = brush,
             VerticalAlignment = VerticalAlignment.Center
         };
         Grid.SetColumn(iconBlock, 0);
@@ -443,7 +458,7 @@ public sealed partial class NetworkMapWindow : Window
         {
             CornerRadius        = new CornerRadius(5),
             Padding             = new Thickness(5, 1, 5, 1),
-            Background          = new SolidColorBrush(nodeColor),
+            Background          = brush,
             Margin              = new Thickness(0, 4, 0, 0),
             HorizontalAlignment = HorizontalAlignment.Left
         };
@@ -469,11 +484,10 @@ public sealed partial class NetworkMapWindow : Window
     private void DrawArrow(double x1, double y1, double x2, double y2,
                            string color, string label = "")
     {
-        var c = HexColor(color);
         var line = new Line
         {
             X1 = x1, Y1 = y1, X2 = x2, Y2 = y2,
-            Stroke          = new SolidColorBrush(c),
+            Stroke          = GetBrush(color),
             StrokeThickness = 1.8,
             Opacity         = 0.75
         };
@@ -488,7 +502,7 @@ public sealed partial class NetworkMapWindow : Window
             {
                 Text       = label,
                 FontSize   = 9,
-                Foreground = new SolidColorBrush(c),
+                Foreground = GetBrush(color),
                 Opacity    = 0.65
             };
             Canvas.SetLeft(tb, midX - 18);
@@ -500,11 +514,10 @@ public sealed partial class NetworkMapWindow : Window
     private void DrawDashedArrow(double x1, double y1, double x2, double y2,
                                  string color, string label = "")
     {
-        var c = HexColor(color);
         var line = new Line
         {
             X1 = x1, Y1 = y1, X2 = x2, Y2 = y2,
-            Stroke          = new SolidColorBrush(c),
+            Stroke          = GetBrush(color),
             StrokeThickness = 1.4,
             StrokeDashArray = new DoubleCollection { 6, 4 },
             Opacity         = 0.55
@@ -517,7 +530,7 @@ public sealed partial class NetworkMapWindow : Window
             var tb = new TextBlock
             {
                 Text = label, FontSize = 9,
-                Foreground = new SolidColorBrush(c), Opacity = 0.6
+                Foreground = GetBrush(color), Opacity = 0.6
             };
             Canvas.SetLeft(tb, (x1 + x2) / 2 - 18);
             Canvas.SetTop(tb, y1 - 14);
@@ -528,7 +541,6 @@ public sealed partial class NetworkMapWindow : Window
     private void DrawArrowhead(double x, double y, double angle, double len,
                                double spread, string color)
     {
-        var c = HexColor(color);
         foreach (int sign in new[] { -1, 1 })
         {
             MapCanvas.Children.Add(new Line
@@ -536,7 +548,7 @@ public sealed partial class NetworkMapWindow : Window
                 X1 = x, Y1 = y,
                 X2 = x - len * Math.Cos(angle + sign * spread),
                 Y2 = y - len * Math.Sin(angle + sign * spread),
-                Stroke = new SolidColorBrush(c), StrokeThickness = 1.8, Opacity = 0.75
+                Stroke = GetBrush(color), StrokeThickness = 1.8, Opacity = 0.75
             });
         }
     }

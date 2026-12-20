@@ -71,24 +71,117 @@ public static class NetworkOptimizeService
     public static (bool ok, string output) SetDhcpDns(string adapter)
         => RunNetsh($"int ip set dns name=\"{adapter}\" dhcp");
 
+    // ── Internet Fix & Repair helpers ─────────────────────────────────────────
+    public static (bool ok, string output) RegisterDns()
+        => ElevatedRunner.RunExecutable("ipconfig", "/registerdns");
+
+    public static (bool ok, string output) ReleaseIp()
+        => ElevatedRunner.RunExecutable("ipconfig", "/release");
+
+    public static (bool ok, string output) RenewIp()
+        => ElevatedRunner.RunExecutable("ipconfig", "/renew");
+
+    public static (bool ok, string output) FlushArpCache()
+        => ElevatedRunner.RunExecutable("arp", "-d *");
+
+    public static (bool ok, string output) PurgeNetBiosCache()
+        => ElevatedRunner.RunExecutable("nbtstat", "-R");
+
+    public static (bool ok, string output) ResetWinHttpProxy()
+        => ElevatedRunner.RunNetsh("winhttp reset proxy");
+
+    public static (bool ok, string output) DisableSystemProxy()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Internet Settings", writable: true);
+            if (key == null) return (false, "Could not open Internet Settings registry key.");
+            key.SetValue("ProxyEnable", 0, Microsoft.Win32.RegistryValueKind.DWord);
+            key.DeleteValue("AutoConfigURL", throwOnMissingValue: false);
+            return (true, "System proxy disabled (ProxyEnable=0, AutoConfigURL cleared).");
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
+    public static (bool ok, string output) RestartNetworkServices()
+        => ElevatedRunner.RunPowerShell(
+            "foreach ($svc in @('Dnscache','Dhcp','NlaSvc','netprofm')) {\r\n" +
+            "  try { Restart-Service -Name $svc -Force -ErrorAction Stop; Write-Output \"Restarted $svc\" }\r\n" +
+            "  catch { Write-Output \"Skipped ${svc}: $($_.Exception.Message)\" }\r\n" +
+            "}");
+
+    public static (bool ok, string output) RestartActiveAdapters()
+        => ElevatedRunner.RunPowerShell(
+            "$adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.Virtual -eq $false }\r\n" +
+            "if (-not $adapters) { $adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } }\r\n" +
+            "foreach ($a in $adapters) {\r\n" +
+            "  Write-Output \"Restarting $($a.Name)…\"\r\n" +
+            "  Restart-NetAdapter -Name $a.Name -Confirm:$false -ErrorAction SilentlyContinue\r\n" +
+            "}\r\n" +
+            "Write-Output \"Restarted $($adapters.Count) adapter(s).\"");
+
+    public static (bool ok, string output) ResetIpv6AndTunnels()
+    {
+        var sb = new StringBuilder();
+        bool ok = true;
+        foreach (var args in new[]
+        {
+            "int ipv6 reset",
+            "int ipv6 set teredo default",
+            "int ipv6 isatap set state default",
+            "int ipv6 6to4 set state default"
+        })
+        {
+            var (r, o) = RunNetsh(args);
+            ok &= r;
+            sb.AppendLine($"[netsh {args}]: {(r ? "OK" : "WARN")} {o}".Trim());
+        }
+        return (ok, sb.ToString());
+    }
+
+    public static (bool ok, string output) ResetTcpIpStackKeepFirewall()
+    {
+        var sb = new StringBuilder();
+        bool ok = true;
+        foreach (var (exe, args) in new[]
+        {
+            ("netsh", "winsock reset"),
+            ("netsh", "int ip reset"),
+            ("netsh", "int ipv6 reset"),
+            ("netsh", "int tcp reset"),
+            ("netsh", "winhttp reset proxy"),
+            ("ipconfig", "/flushdns"),
+            ("ipconfig", "/registerdns"),
+            ("arp", "-d *"),
+        })
+        {
+            var (r, o) = ElevatedRunner.RunExecutable(exe, args);
+            if (exe == "netsh" && args.Contains("reset")) ok &= r;
+            sb.AppendLine($"[{exe} {args}]: {(r ? "OK" : "WARN")}");
+            if (!string.IsNullOrWhiteSpace(o)) sb.AppendLine("  " + o.Trim().Replace("\n", "\n  "));
+        }
+        return (ok, sb.ToString());
+    }
+
     // ── Network Reset (full stack) ────────────────────────────────────────────
     public static (bool ok, string output) ResetAll()
     {
         var sb = new StringBuilder();
         bool ok = true;
-        foreach (var cmd in new[]
+        foreach (var (exe, args, critical) in new[]
         {
-            ("netsh winsock reset",     true),
-            ("netsh int ip reset",      true),
-            ("netsh int tcp reset",     true),
-            ("ipconfig /release",       false),
-            ("ipconfig /flushdns",      false),
-            ("ipconfig /renew",         false),
+            ("netsh",    "winsock reset", true),
+            ("netsh",    "int ip reset",  true),
+            ("netsh",    "int tcp reset", true),
+            ("ipconfig", "/release",      false),
+            ("ipconfig", "/flushdns",     false),
+            ("ipconfig", "/renew",        false),
         })
         {
-            var (r, o) = RunCmd(cmd.Item1);
-            if (cmd.Item2) ok &= r;
-            sb.AppendLine($"[{cmd.Item1}]: {(r ? "OK" : "FAIL")}");
+            var (r, o) = ElevatedRunner.RunExecutable(exe, args);
+            if (critical) ok &= r;
+            sb.AppendLine($"[{exe} {args}]: {(r ? "OK" : "FAIL")}");
             if (!string.IsNullOrWhiteSpace(o)) sb.AppendLine(o.Trim());
         }
         return (ok, sb.ToString());
@@ -127,75 +220,45 @@ public static class NetworkOptimizeService
 
     public static List<string> GetWinNetControlRuleNames()
     {
+        var names = new List<string>();
         try
         {
-            var psi = new ProcessStartInfo("powershell",
-                "-NoProfile -Command \"Get-NetFirewallRule | " +
+            var (ok, json) = ElevatedRunner.RunDirect("powershell",
+                "-NoProfile -NonInteractive -Command \"@(Get-NetFirewallRule | " +
                 "Where-Object { $_.DisplayName -like 'WinNetControl*' } | " +
-                "Select-Object DisplayName,Direction,Action,Enabled | ConvertTo-Json -Compress\"")
+                "Select-Object -ExpandProperty DisplayName) | ConvertTo-Json -Compress\"",
+                15_000);
+            if (!ok || string.IsNullOrWhiteSpace(json)) return names;
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array)
             {
-                UseShellExecute        = false,
-                RedirectStandardOutput = true,
-                CreateNoWindow         = true
-            };
-            using var proc = Process.Start(psi)!;
-            string json = proc.StandardOutput.ReadToEnd();
-            proc.WaitForExit();
-            // Simple parse — extract DisplayName values
-            var names = new List<string>();
-            foreach (var segment in json.Split("\"DisplayName\":", StringSplitOptions.RemoveEmptyEntries).Skip(1))
-            {
-                int s = segment.IndexOf('"');
-                int e = segment.IndexOf('"', s + 1);
-                if (s >= 0 && e > s) names.Add(segment[(s + 1)..e]);
+                foreach (var el in doc.RootElement.EnumerateArray())
+                    if (el.ValueKind == System.Text.Json.JsonValueKind.String && el.GetString() is string s)
+                        names.Add(s);
             }
-            return names;
+            else if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.String && doc.RootElement.GetString() is string single)
+            {
+                names.Add(single);
+            }
         }
-        catch { return new List<string>(); }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[NetworkOptimizeService] GetWinNetControlRuleNames failed: {ex.Message}");
+        }
+        return names;
     }
 
     public static (bool ok, string output) DeleteAllWinNetControlRules()
     {
-        var psi = new ProcessStartInfo("powershell",
-            "-NoProfile -Command \"Get-NetFirewallRule | " +
-            "Where-Object { $_.DisplayName -like 'WinNetControl*' } | Remove-NetFirewallRule\"")
-        {
-            UseShellExecute        = false,
-            RedirectStandardOutput = true,
-            CreateNoWindow         = true
-        };
-        try
-        {
-            using var proc = Process.Start(psi)!;
-            string out_ = proc.StandardOutput.ReadToEnd();
-            proc.WaitForExit();
-            return (proc.ExitCode == 0, "All WinNetControl rules removed.\n" + out_);
-        }
-        catch (Exception ex) { return (false, ex.Message); }
+        var (ok, out_) = ElevatedRunner.RunPowerShell(
+            "Get-NetFirewallRule | Where-Object { $_.DisplayName -like 'WinNetControl*' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue");
+        return (ok, ok ? "All WinNetControl rules removed.\n" + out_ : out_);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
     private static (bool ok, string output) RunNetsh(string args)
-        => RunCmd($"netsh {args}");
+        => ElevatedRunner.RunNetsh(args);
 
     private static (bool ok, string output) RunCmd(string command)
-    {
-        try
-        {
-            var psi = new ProcessStartInfo("cmd.exe", $"/c {command}")
-            {
-                UseShellExecute        = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError  = true,
-                CreateNoWindow         = true,
-                StandardOutputEncoding = Encoding.UTF8
-            };
-            using var proc = Process.Start(psi)!;
-            string stdout = proc.StandardOutput.ReadToEnd();
-            string stderr = proc.StandardError.ReadToEnd();
-            proc.WaitForExit();
-            return (proc.ExitCode == 0, (stdout + stderr).Trim());
-        }
-        catch (Exception ex) { return (false, ex.Message); }
-    }
+        => ElevatedRunner.RunExecutable("cmd.exe", $"/c {command}");
 }

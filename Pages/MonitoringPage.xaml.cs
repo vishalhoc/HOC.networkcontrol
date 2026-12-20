@@ -1,3 +1,4 @@
+using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -12,14 +13,18 @@ using System.Net.NetworkInformation;
 
 namespace WinNetControl.Pages;
 
-public class AdapterStats
+// FIX Bug#8: ObservableObject so properties update in-place without Clear+re-add flicker
+public partial class AdapterStats : ObservableObject
 {
-    public string Name        { get; set; } = "";
-    public string Description { get; set; } = "";
-    public string UpSpeed     { get; set; } = "0 KB/s";
-    public string DownSpeed   { get; set; } = "0 KB/s";
-    public string TotalSent   { get; set; } = "0 B";
-    public string TotalRecv   { get; set; } = "0 B";
+    [ObservableProperty] public partial string Name        { get; set; } = "";
+    [ObservableProperty] public partial string Description { get; set; } = "";
+    [ObservableProperty] public partial string UpSpeed     { get; set; } = "0 KB/s";
+    [ObservableProperty] public partial string DownSpeed   { get; set; } = "0 KB/s";
+    [ObservableProperty] public partial string TotalSent   { get; set; } = "0 B";
+    [ObservableProperty] public partial string TotalRecv   { get; set; } = "0 B";
+    [ObservableProperty] public partial double UpSpeedRaw  { get; set; } = 0;   // bytes/s for bar
+    [ObservableProperty] public partial double DownSpeedRaw{ get; set; } = 0;
+    public string Id { get; set; } = "";  // adapter ID for diff-matching
 }
 
 public sealed partial class MonitoringPage : Page
@@ -27,25 +32,59 @@ public sealed partial class MonitoringPage : Page
     private MainViewModel? _vm;
 
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
-
-    // FIX Bug#9: subscription guard so that navigating back/forward never
-    // adds a second (third…) Tick handler, causing duplicate ticks per second.
     private bool _timerSubscribed;
 
-    // Graph history
+    // ── Graph history ─────────────────────────────────────────────────────────
     private const int HistoryMax = 60;
     private readonly List<double> _upHistory   = new();
     private readonly List<double> _downHistory = new();
     private double _peakUp, _peakDown;
 
-    // Per-adapter tracking
+    // ── Cached graph elements (retained, updated in-place) ────────────────────
+    // FIX Bug#3 & 4: create once, update Points each tick — no GC alloc per tick
+    private static readonly SolidColorBrush _gridBrush   = new(Windows.UI.Color.FromArgb(30,  128, 128, 128));
+    private static readonly SolidColorBrush _labelBrush  = new(Windows.UI.Color.FromArgb(110, 128, 128, 128));
+    private static readonly SolidColorBrush _upLineBrush = new(Windows.UI.Color.FromArgb(220,   0, 120, 212));
+    private static readonly SolidColorBrush _upFillBrush = new(Windows.UI.Color.FromArgb( 40,   0, 120, 212));
+    private static readonly SolidColorBrush _dnLineBrush = new(Windows.UI.Color.FromArgb(220,  16, 124,  16));
+    private static readonly SolidColorBrush _dnFillBrush = new(Windows.UI.Color.FromArgb( 40,  16, 124,  16));
+    private static readonly SolidColorBrush _baselineBrush = new(Windows.UI.Color.FromArgb(60, 128, 128, 128));
+
+    // Retained XAML elements — initialised in InitGraph()
+    private readonly Line[]      _gridLines  = new Line[5];
+    private readonly TextBlock[] _gridLabels = new TextBlock[5];
+    private readonly Polyline    _upPoly    = new() { StrokeThickness = 2, StrokeLineJoin = PenLineJoin.Round };
+    private readonly Polygon     _upFill    = new();
+    private readonly Ellipse     _upDot     = new() { Width = 7, Height = 7 };
+    private readonly Polyline    _dnPoly    = new() { StrokeThickness = 2, StrokeLineJoin = PenLineJoin.Round };
+    private readonly Polygon     _dnFill    = new();
+    private readonly Ellipse     _dnDot     = new() { Width = 7, Height = 7 };
+    private readonly Line        _baseline  = new() { StrokeThickness = 1 };
+    private bool _graphInitialised;
+
+    // ── Per-adapter tracking ──────────────────────────────────────────────────
     private readonly Dictionary<string, (long prevSent, long prevRecv, long totalSent, long totalRecv)> _adapterSnapshots = new();
     private readonly ObservableCollection<AdapterStats> _adapterStats = new();
+
+    // ── Live counter for pulse animation ─────────────────────────────────────
+    private bool _pulseOn;
+
+    // Per-adapter graph UI elements tracking
+    private readonly Dictionary<string, List<UIElement>> _adapterGraphElements = new();
 
     public MonitoringPage()
     {
         this.InitializeComponent();
         AdapterList.ItemsSource = _adapterStats;
+
+        // Wire retained brush references
+        _upPoly.Stroke = _upLineBrush;
+        _upFill.Fill   = _upFillBrush;
+        _upDot.Fill    = _upLineBrush;
+        _dnPoly.Stroke = _dnLineBrush;
+        _dnFill.Fill   = _dnFillBrush;
+        _dnDot.Fill    = _dnLineBrush;
+        _baseline.Stroke = _baselineBrush;
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -57,13 +96,11 @@ public sealed partial class MonitoringPage : Page
             TopProcessList.ItemsSource = vm.FilteredProcesses;
         }
 
-        // FIX Bug#9: only subscribe once, regardless of how many times the page is navigated to
         if (!_timerSubscribed)
         {
             _timer.Tick    += OnTick;
             _timerSubscribed = true;
         }
-
         _timer.Start();
         OnTick(null, null!);
     }
@@ -72,33 +109,55 @@ public sealed partial class MonitoringPage : Page
     {
         base.OnNavigatedFrom(e);
         _timer.Stop();
-
-        // FIX Bug#9: unsubscribe using the matching named method so the next
-        // OnNavigatedTo can safely re-subscribe without creating a double.
         if (_timerSubscribed)
         {
             _timer.Tick    -= OnTick;
             _timerSubscribed = false;
         }
+
+        // Clear all adapter graph state
+        foreach (var elements in _adapterGraphElements.Values)
+        {
+            foreach (var el in elements)
+            {
+                if (BandwidthCanvas.Children.Contains(el))
+                {
+                    BandwidthCanvas.Children.Remove(el);
+                }
+            }
+        }
+        _adapterGraphElements.Clear();
     }
 
+    // ── Main tick ─────────────────────────────────────────────────────────────
     private void OnTick(object? sender, object e)
     {
         if (_vm == null) return;
 
-        // Hero cards
         double up   = _vm.GlobalUploadSpeed;
         double down = _vm.GlobalDownloadSpeed;
+
+        // Hero cards — live speed
         HeroUpload.Text   = _vm.GlobalUploadText;
         HeroDownload.Text = _vm.GlobalDownloadText;
 
+        // Peak tracking
         if (up   > _peakUp)   _peakUp   = up;
         if (down > _peakDown) _peakDown = down;
-
         HeroUploadPeak.Text   = $"Peak: {FormatSpeed(_peakUp)}";
         HeroDownloadPeak.Text = $"Peak: {FormatSpeed(_peakDown)}";
-        HeroSent.Text = _vm.GlobalTotalText;
-        HeroRecv.Text = _vm.GlobalTotalText;
+
+        // FIX Bug#1: use correct sent/received properties (previously both used GlobalTotalText)
+        HeroSent.Text     = _vm.GlobalTotalSentText;
+        HeroRecv.Text     = _vm.GlobalTotalReceivedText;
+
+        // FIX Bug#6: populate the previously-blank rate sub-labels
+        HeroSentRate.Text = _vm.GlobalUploadText;
+        HeroRecvRate.Text = _vm.GlobalDownloadText;
+
+        // Pulse dot animation
+        _pulseOn = !_pulseOn;
+        PulseDot.Opacity = _pulseOn ? 1.0 : 0.3;
 
         // History
         _upHistory.Add(up);
@@ -107,131 +166,135 @@ public sealed partial class MonitoringPage : Page
         if (_downHistory.Count > HistoryMax) _downHistory.RemoveAt(0);
 
         DrawGraph();
+        // FIX Bug#2: RefreshAdapters already on UI thread — no inner TryEnqueue needed
         RefreshAdapters();
+        UpdateSectionBadges();
     }
 
-    // ── Bandwidth graph ───────────────────────────────────────────────────────
-    private void DrawGraph()
+    // ── Graph — retained element approach ─────────────────────────────────────
+    /// <summary>
+    /// Initialises retained XAML elements once the Canvas has a non-zero size.
+    /// All elements are added to BandwidthCanvas.Children once and never re-added.
+    /// </summary>
+    private void InitGraph()
     {
-        BandwidthCanvas.Children.Clear();
-        double w = BandwidthCanvas.ActualWidth;
-        double h = BandwidthCanvas.ActualHeight;
-        if (w <= 0 || h <= 0 || _upHistory.Count < 2) return;
-
-        double maxVal = Math.Max(
-            Math.Max(_upHistory.Max(), _downHistory.Max()), 1);
-
-        double stepX = w / (HistoryMax - 1);
-
-        // Grid lines + labels
         for (int g = 0; g <= 4; g++)
         {
-            double y = h * g / 4;
-            var gridLine = new Line
-            {
-                X1 = 0, X2 = w, Y1 = y, Y2 = y,
-                Stroke = new SolidColorBrush(Windows.UI.Color.FromArgb(25, 128, 128, 128)),
-                StrokeThickness = 1
-            };
-            BandwidthCanvas.Children.Add(gridLine);
-
-            double val = maxVal * (4 - g) / 4;
-            var lbl = new TextBlock
-            {
-                Text     = FormatSpeed(val),
-                FontSize = 9,
-                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(100, 128, 128, 128)),
-                Margin = new Thickness(2, 0, 0, 0)
-            };
-            Canvas.SetLeft(lbl, 0);
-            Canvas.SetTop(lbl, y + 1);
-            BandwidthCanvas.Children.Add(lbl);
+            _gridLines[g]  = new Line { Stroke = _gridBrush, StrokeThickness = 1 };
+            _gridLabels[g] = new TextBlock { FontSize = 9, Foreground = _labelBrush, Margin = new Thickness(3, 0, 0, 0) };
+            BandwidthCanvas.Children.Add(_gridLines[g]);
+            BandwidthCanvas.Children.Add(_gridLabels[g]);
         }
 
-        // Upload fill area (light blue)
-        DrawFilledArea(_upHistory, w, h, maxVal, stepX,
-            Windows.UI.Color.FromArgb(35, 0, 120, 212),
-            Windows.UI.Color.FromArgb(200, 0, 120, 212));
+        _baseline.Stroke = _baselineBrush;
+        BandwidthCanvas.Children.Add(_baseline);
 
-        // Download fill area (light green)
-        DrawFilledArea(_downHistory, w, h, maxVal, stepX,
-            Windows.UI.Color.FromArgb(35, 16, 124, 16),
-            Windows.UI.Color.FromArgb(200, 16, 124, 16));
+        // Fill polygons go under the line polylines
+        BandwidthCanvas.Children.Add(_upFill);
+        BandwidthCanvas.Children.Add(_dnFill);
+        BandwidthCanvas.Children.Add(_upPoly);
+        BandwidthCanvas.Children.Add(_dnPoly);
+        BandwidthCanvas.Children.Add(_upDot);
+        BandwidthCanvas.Children.Add(_dnDot);
+
+        _graphInitialised = true;
     }
 
-    private void DrawFilledArea(List<double> history, double w, double h,
-        double maxVal, double stepX,
-        Windows.UI.Color fillColor, Windows.UI.Color lineColor)
+    private void DrawGraph()
     {
-        if (history.Count < 2) return;
+        double w = BandwidthCanvas.ActualWidth;
+        double h = BandwidthCanvas.ActualHeight;
+        if (w <= 0 || h <= 0) return;
 
+        if (!_graphInitialised) InitGraph();
+
+        // Baseline
+        _baseline.X1 = 0; _baseline.X2 = w; _baseline.Y1 = h; _baseline.Y2 = h;
+
+        if (_upHistory.Count < 2)
+        {
+            // Hide data elements until we have enough history
+            _upPoly.Visibility  = _upFill.Visibility  = _upDot.Visibility  = Visibility.Collapsed;
+            _dnPoly.Visibility  = _dnFill.Visibility  = _dnDot.Visibility  = Visibility.Collapsed;
+            return;
+        }
+        _upPoly.Visibility  = _upFill.Visibility  = _upDot.Visibility  = Visibility.Visible;
+        _dnPoly.Visibility  = _dnFill.Visibility  = _dnDot.Visibility  = Visibility.Visible;
+
+        double maxVal = Math.Max(Math.Max(_upHistory.Max(), _downHistory.Max()), 1);
+        double stepX  = w / (HistoryMax - 1);
+
+        // Update grid lines + labels in-place
+        for (int g = 0; g <= 4; g++)
+        {
+            double y   = h * g / 4;
+            double val = maxVal * (4 - g) / 4;
+            _gridLines[g].X1 = 0; _gridLines[g].X2 = w;
+            _gridLines[g].Y1 = y; _gridLines[g].Y2 = y;
+            _gridLabels[g].Text = FormatSpeed(val);
+            Canvas.SetLeft(_gridLabels[g], 3);
+            Canvas.SetTop(_gridLabels[g], y + 1);
+        }
+
+        // Update upload + download geometry in-place
+        UpdateFilledArea(_upHistory,   _upPoly,  _upFill,  _upDot,  w, h, maxVal, stepX);
+        UpdateFilledArea(_downHistory, _dnPoly,  _dnFill,  _dnDot,  w, h, maxVal, stepX);
+    }
+
+    private static void UpdateFilledArea(
+        List<double> history,
+        Polyline poly, Polygon fill, Ellipse dot,
+        double w, double h, double maxVal, double stepX)
+    {
         int offset = HistoryMax - history.Count;
-
-        // Build polyline
-        var poly = new Polyline
-        {
-            Stroke          = new SolidColorBrush(lineColor),
-            StrokeThickness = 2,
-            StrokeLineJoin  = PenLineJoin.Round
-        };
-
-        var fillPoly = new Polygon
-        {
-            Fill = new SolidColorBrush(fillColor)
-        };
-
-        // Bottom-left anchor
         double startX = offset * stepX;
-        fillPoly.Points.Add(new Windows.Foundation.Point(startX, h));
 
+        poly.Points.Clear();
+        fill.Points.Clear();
+
+        fill.Points.Add(new Windows.Foundation.Point(startX, h));
         for (int i = 0; i < history.Count; i++)
         {
             double x = (offset + i) * stepX;
-            double y = h - (history[i] / maxVal * h * 0.92);
+            double y = h - (history[i] / maxVal * h * 0.90);
             poly.Points.Add(new Windows.Foundation.Point(x, y));
-            fillPoly.Points.Add(new Windows.Foundation.Point(x, y));
+            fill.Points.Add(new Windows.Foundation.Point(x, y));
         }
+        fill.Points.Add(new Windows.Foundation.Point((offset + history.Count - 1) * stepX, h));
 
-        // Bottom-right anchor
-        fillPoly.Points.Add(new Windows.Foundation.Point((offset + history.Count - 1) * stepX, h));
-
-        BandwidthCanvas.Children.Add(fillPoly);
-        BandwidthCanvas.Children.Add(poly);
-
-        // Latest value dot
-        if (history.Count > 0)
-        {
-            double lx = (offset + history.Count - 1) * stepX;
-            double ly = h - (history[^1] / maxVal * h * 0.92);
-            var dot = new Ellipse
-            {
-                Width = 7, Height = 7,
-                Fill  = new SolidColorBrush(lineColor)
-            };
-            Canvas.SetLeft(dot, lx - 3.5);
-            Canvas.SetTop(dot, ly - 3.5);
-            BandwidthCanvas.Children.Add(dot);
-        }
+        double lx = (offset + history.Count - 1) * stepX;
+        double ly = h - (history[^1] / maxVal * h * 0.90);
+        Canvas.SetLeft(dot, lx - 3.5);
+        Canvas.SetTop(dot, ly - 3.5);
     }
 
     private void OnCanvasSizeChanged(object sender, SizeChangedEventArgs e) => DrawGraph();
 
-    // ── Per-adapter stats ─────────────────────────────────────────────────────
+    // ── Per-adapter stats — diff-update, no flicker ───────────────────────────
+    /// <summary>
+    /// FIX Bug#8: update existing AdapterStats items in-place via ObservableObject
+    /// so the ListView doesn't flicker from a Clear+re-add every tick.
+    /// FIX Bug#7: use GetIPStatistics() instead of GetIPv4Statistics() so
+    /// adapters carrying only IPv6 traffic are also counted correctly.
+    /// FIX Bug#2: no inner DispatcherQueue.TryEnqueue — we're already on UI thread.
+    /// </summary>
     private void RefreshAdapters()
     {
         try
         {
             var ifaces = NetworkInterface.GetAllNetworkInterfaces()
                 .Where(n => n.NetworkInterfaceType != NetworkInterfaceType.Loopback
-                         && n.OperationalStatus == OperationalStatus.Up)
+                         && n.OperationalStatus    == OperationalStatus.Up)
                 .ToList();
 
-            var updated = new List<AdapterStats>();
+            var seenIds = new HashSet<string>();
+
             foreach (var ni in ifaces)
             {
                 try
                 {
-                    var stats = ni.GetIPv4Statistics();
+                    // FIX Bug#7: GetIPStatistics() covers both IPv4 and IPv6 traffic
+                    var stats = ni.GetIPStatistics();
                     long sent = stats.BytesSent;
                     long recv = stats.BytesReceived;
 
@@ -245,29 +308,81 @@ public sealed partial class MonitoringPage : Page
                         totSent  = snap.totalSent + (long)upRate;
                         totRecv  = snap.totalRecv + (long)downRate;
                     }
-
                     _adapterSnapshots[ni.Id] = (sent, recv, totSent, totRecv);
 
-                    updated.Add(new AdapterStats
+                    seenIds.Add(ni.Id);
+
+                    // Find existing item or create new one
+                    var existing = _adapterStats.FirstOrDefault(a => a.Id == ni.Id);
+                    if (existing == null)
                     {
-                        Name        = ni.Name,
-                        Description = ni.Description,
-                        UpSpeed     = $"↑ {FormatSpeed(upRate)}",
-                        DownSpeed   = $"↓ {FormatSpeed(downRate)}",
-                        TotalSent   = FormatSize(totSent),
-                        TotalRecv   = FormatSize(totRecv)
-                    });
+                        _adapterStats.Add(new AdapterStats
+                        {
+                            Id          = ni.Id,
+                            Name        = ni.Name,
+                            Description = ni.Description,
+                            UpSpeed     = $"↑ {FormatSpeed(upRate)}",
+                            DownSpeed   = $"↓ {FormatSpeed(downRate)}",
+                            TotalSent   = FormatSize(totSent),
+                            TotalRecv   = FormatSize(totRecv),
+                            UpSpeedRaw  = upRate,
+                            DownSpeedRaw= downRate,
+                        });
+                    }
+                    else
+                    {
+                        // Update in-place — ObservableObject raises PropertyChanged
+                        existing.UpSpeed      = $"↑ {FormatSpeed(upRate)}";
+                        existing.DownSpeed    = $"↓ {FormatSpeed(downRate)}";
+                        existing.TotalSent    = FormatSize(totSent);
+                        existing.TotalRecv    = FormatSize(totRecv);
+                        existing.UpSpeedRaw   = upRate;
+                        existing.DownSpeedRaw = downRate;
+                    }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[Monitor] Adapter read error: {ex.Message}");
+                    // Continue loop — don't let one bad adapter kill all monitoring
+                }
             }
 
-            DispatcherQueue.TryEnqueue(() =>
+            // Remove adapters that went down
+            for (int i = _adapterStats.Count - 1; i >= 0; i--)
             {
-                _adapterStats.Clear();
-                foreach (var a in updated) _adapterStats.Add(a);
+                if (!seenIds.Contains(_adapterStats[i].Id))
+                {
+                    string removedId = _adapterStats[i].Id;
+                    if (_adapterGraphElements.TryGetValue(removedId, out var elements))
+                    {
+                        foreach (var el in elements)
+                        {
+                            if (BandwidthCanvas.Children.Contains(el))
+                            {
+                                BandwidthCanvas.Children.Remove(el);
+                            }
+                        }
+                        _adapterGraphElements.Remove(removedId);
+                    }
+                    _adapterStats.RemoveAt(i);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Monitor] Enumeration error: {ex.Message}");
+            DispatcherQueue?.TryEnqueue(() =>
+            {
+                AdapterCountBadge.Text = "Error reading adapters";
             });
         }
-        catch { }
+    }
+
+    // ── Section badges ────────────────────────────────────────────────────────
+    private void UpdateSectionBadges()
+    {
+        AdapterCountBadge.Text    = $"{_adapterStats.Count} adapter{(_adapterStats.Count == 1 ? "" : "s")} up";
+        ProcessCountBadge.Text    = $"{(_vm?.FilteredProcesses?.Count ?? 0)} processes";
     }
 
     // ── Controls ──────────────────────────────────────────────────────────────
@@ -287,15 +402,25 @@ public sealed partial class MonitoringPage : Page
         if (PauseBtn.IsChecked == true)
         {
             _timer.Stop();
-            PauseIcon.Glyph = "\uE768";
+            PauseIcon.Glyph   = "\uE768";
             PauseBtnText.Text = "Resume";
+            PulseDot.Opacity  = 0.15;
         }
         else
         {
             _timer.Start();
-            PauseIcon.Glyph = "\uE769";
+            PauseIcon.Glyph   = "\uE769";
             PauseBtnText.Text = "Pause";
         }
+    }
+
+    // FIX Bug#5: reset peak values on demand
+    private void OnResetPeak(object sender, RoutedEventArgs e)
+    {
+        _peakUp = _vm?.GlobalUploadSpeed ?? 0;
+        _peakDown = _vm?.GlobalDownloadSpeed ?? 0;
+        HeroUploadPeak.Text   = $"Peak: {FormatSpeed(_peakUp)}";
+        HeroDownloadPeak.Text = $"Peak: {FormatSpeed(_peakDown)}";
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

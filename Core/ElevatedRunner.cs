@@ -36,11 +36,54 @@ public static class ElevatedRunner
     /// <summary>True when the current process is already running as Administrator.</summary>
     public static bool IsAdmin => _isAdmin;
 
+    // ── Generic Executable ────────────────────────────────────────────────────
+
+    /// <summary>Runs any executable (netsh, ipconfig, route, arp, nbtstat, sc, etc.) safely with timeout.</summary>
+    public static (bool ok, string output) RunExecutable(string exe, string args, int timeoutMs = 30_000)
+    {
+        if (_isAdmin)
+            return RunDirect(exe, args, timeoutMs);
+
+        // If not elevated, run through elevated PowerShell wrapper so we still capture exit code & output.
+        string escapedExe  = exe.Replace("'", "''");
+        string escapedArgs = args.Replace("'", "''");
+        string script =
+            $"& '{escapedExe}' {args}\r\n" +
+            "if ($LASTEXITCODE -ne $null) { exit $LASTEXITCODE }";
+        // For complex argument strings (like quotes/slashes), Start-Process -Wait gives exact args pass-through
+        if (args.Contains('\'') || args.Contains('"'))
+        {
+            string outFile = TempFile("execout", ".txt");
+            string errFile = TempFile("execerr", ".txt");
+            try
+            {
+                string wrapped =
+                    $"$p = Start-Process -FilePath '{escapedExe}' -ArgumentList '{escapedArgs}' " +
+                    $"-NoNewWindow -PassThru -Wait " +
+                    $"-RedirectStandardOutput '{outFile.Replace("'", "''")}' " +
+                    $"-RedirectStandardError '{errFile.Replace("'", "''")}'\r\n" +
+                    "exit $p.ExitCode";
+                var (ok, _) = RunPsFile(wrapped);
+                string o = File.Exists(outFile) ? File.ReadAllText(outFile).Trim() : "";
+                string e = File.Exists(errFile) ? File.ReadAllText(errFile).Trim() : "";
+                return (ok, ok ? o : (e.Length > 0 ? e : o));
+            }
+            finally { TryDelete(outFile); TryDelete(errFile); }
+        }
+        return RunPsFile(script);
+    }
+
+    public static Task<(bool ok, string output)> RunExecutableAsync(string exe, string args, int timeoutMs = 30_000)
+        => Task.Run(() => RunExecutable(exe, args, timeoutMs));
+
     // ── netsh ─────────────────────────────────────────────────────────────────
 
-    /// <summary>Runs <c>netsh &lt;args&gt;</c> inheriting the current token.</summary>
+    /// <summary>Runs <c>netsh &lt;args&gt;</c> inheriting the current token (or elevating if needed).</summary>
     public static (bool ok, string output) RunNetsh(string args)
-        => RunDirect("netsh", args);
+        => RunExecutable("netsh", args);
+
+    public static Task<(bool ok, string output)> RunNetshAsync(string args)
+        => Task.Run(() => RunNetsh(args));
 
     // ── PowerShell ────────────────────────────────────────────────────────────
 
@@ -148,8 +191,8 @@ public static class ElevatedRunner
         finally { TryDelete(scriptPath); }
     }
 
-    /// <summary>Runs an executable directly, inheriting the current elevated token.</summary>
-    private static (bool ok, string output) RunDirect(string exe, string args, int timeoutMs = 30_000)
+    /// <summary>Runs an executable directly, inheriting the current elevated token, without pipe deadlock or indefinite hang.</summary>
+    public static (bool ok, string output) RunDirect(string exe, string args, int timeoutMs = 30_000)
     {
         try
         {
@@ -163,9 +206,21 @@ public static class ElevatedRunner
             };
             using var p = Process.Start(psi);
             if (p == null) return (false, "Could not start process.");
-            string stdout = p.StandardOutput.ReadToEnd();
-            string stderr = p.StandardError.ReadToEnd();
-            p.WaitForExit(timeoutMs);
+
+            var stdoutTask = p.StandardOutput.ReadToEndAsync();
+            var stderrTask = p.StandardError.ReadToEndAsync();
+
+            if (!p.WaitForExit(timeoutMs))
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                return (false, $"Command timed out after {timeoutMs / 1000}s.");
+            }
+
+            // Give stream readers a moment to flush after exit
+            Task.WaitAll(new Task[] { stdoutTask, stderrTask }, 3_000);
+            string stdout = stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : "";
+            string stderr = stderrTask.IsCompletedSuccessfully ? stderrTask.Result : "";
+
             bool ok = p.ExitCode == 0;
             string combined = ok
                 ? stdout.Trim()

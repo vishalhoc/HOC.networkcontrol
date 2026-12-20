@@ -12,68 +12,281 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
+
+        <!-- Header -->
         <Border Grid.Row="0" Padding="20,14"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
-            <StackPanel Orientation="Horizontal" Spacing="12">
-                <Border CornerRadius="10" Padding="10" Background="{ThemeResource LayerFillColorDefaultBrush}">
-                    <FontIcon Glyph="&#xE777;" FontSize="22" Foreground="#E02020"/>
-                </Border>
-                <StackPanel VerticalAlignment="Center" Spacing="2">
-                    <TextBlock Text="Network Reset" FontSize="18" FontWeight="SemiBold"/>
-                    <TextBlock Text="Winsock · TCP/IP · DNS · DHCP · Firewall policy" FontSize="12" Foreground="Gray"/>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <Border CornerRadius="10" Padding="10" Background="{ThemeResource LayerFillColorDefaultBrush}">
+                        <FontIcon Glyph="&#xE777;" FontSize="22" Foreground="#10B981"/>
+                    </Border>
+                    <StackPanel VerticalAlignment="Center" Spacing="2">
+                        <TextBlock Text="Internet Fix &amp; Repair Center" FontSize="18" FontWeight="SemiBold"/>
+                        <TextBlock Text="Live 5-stage diagnosis · Safe quick fixes · DNS/Proxy/Kill-Switch rescue · Deep stack repair" FontSize="12" Foreground="Gray"/>
+                    </StackPanel>
                 </StackPanel>
-            </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Button x:Name="DiagnoseBtn" Padding="12,6" Click="OnDiagnoseClicked" Style="{ThemeResource AccentButtonStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE9D9;" FontSize="13"/>
+                            <TextBlock Text="Diagnose Connection" FontSize="12"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Padding="10,6" Click="OnOpenTroubleshooter">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE90F;" FontSize="13"/>
+                            <TextBlock Text="Win Troubleshooter" FontSize="12"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
         </Border>
 
-        <ScrollViewer Grid.Row="1" Padding="16,14,16,20">
-            <StackPanel Spacing="14" MaxWidth="680" HorizontalAlignment="Center">
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="14" Padding="20,14,20,24">
 
-                <!-- Warning card -->
+                <!-- ═══ Live 5-Stage Connectivity Pipeline ═══ -->
                 <Border CornerRadius="12" Padding="16"
-                        Background="#1AE02020"
-                        BorderBrush="#40E02020" BorderThickness="1">
-                    <StackPanel Orientation="Horizontal" Spacing="12">
-                        <FontIcon Glyph="&#xE7BA;" FontSize="24" Foreground="#E02020" VerticalAlignment="Top"/>
-                        <StackPanel Spacing="4">
-                            <TextBlock Text="Administrator privileges required" FontSize="13" FontWeight="SemiBold"/>
-                            <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="Gray"
-                                       Text="All reset operations run with elevated privileges. A system restart may be required for changes to take full effect."/>
-                        </StackPanel>
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
+                    <StackPanel Spacing="10">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock Text="Live Connectivity Pipeline" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="DiagSummaryText" Text="Click 'Diagnose Connection' to inspect your path to the internet."
+                                           FontSize="11" Foreground="Gray" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <ProgressRing x:Name="DiagSpinner" Grid.Column="1" Width="18" Height="18" IsActive="False" Visibility="Collapsed"/>
+                        </Grid>
+
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <Border Grid.Column="0" CornerRadius="8" Padding="10,8" Background="{ThemeResource LayerFillColorDefaultBrush}">
+                                <StackPanel Spacing="3">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Ellipse x:Name="StageNicDot" Width="8" Height="8" Fill="Gray"/>
+                                        <TextBlock Text="1. Adapter" FontSize="11" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="StageNicText" Text="Not checked" FontSize="10" Foreground="Gray" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Column="1" CornerRadius="8" Padding="10,8" Background="{ThemeResource LayerFillColorDefaultBrush}">
+                                <StackPanel Spacing="3">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Ellipse x:Name="StageGwDot" Width="8" Height="8" Fill="Gray"/>
+                                        <TextBlock Text="2. Gateway" FontSize="11" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="StageGwText" Text="Not checked" FontSize="10" Foreground="Gray" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Column="2" CornerRadius="8" Padding="10,8" Background="{ThemeResource LayerFillColorDefaultBrush}">
+                                <StackPanel Spacing="3">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Ellipse x:Name="StageDnsDot" Width="8" Height="8" Fill="Gray"/>
+                                        <TextBlock Text="3. DNS Lookup" FontSize="11" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="StageDnsText" Text="Not checked" FontSize="10" Foreground="Gray" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Column="3" CornerRadius="8" Padding="10,8" Background="{ThemeResource LayerFillColorDefaultBrush}">
+                                <StackPanel Spacing="3">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Ellipse x:Name="StageInetDot" Width="8" Height="8" Fill="Gray"/>
+                                        <TextBlock Text="4. Public IP" FontSize="11" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="StageInetText" Text="Not checked" FontSize="10" Foreground="Gray" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Column="4" CornerRadius="8" Padding="10,8" Background="{ThemeResource LayerFillColorDefaultBrush}">
+                                <StackPanel Spacing="3">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Ellipse x:Name="StageHttpsDot" Width="8" Height="8" Fill="Gray"/>
+                                        <TextBlock Text="5. HTTPS Web" FontSize="11" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="StageHttpsText" Text="Not checked" FontSize="10" Foreground="Gray" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
                     </StackPanel>
                 </Border>
 
-                <!-- Reset button -->
-                <Button HorizontalAlignment="Stretch" Padding="16,12"
-                        Click="OnRunReset" x:Name="ResetAllBtn">
-                    <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
-                        <FontIcon Glyph="&#xE777;" FontSize="18" Foreground="#E02020"/>
-                        <StackPanel>
-                            <TextBlock Text="Full Network Reset" FontSize="14" FontWeight="SemiBold"/>
-                            <TextBlock Text="Winsock · TCP/IP · DNS · DHCP · Firewall" FontSize="11" Foreground="Gray"/>
+                <!-- ═══ 4 Smart One-Click Repair Modes ═══ -->
+                <TextBlock Text="Smart Repair Modes" FontSize="13" FontWeight="SemiBold"/>
+                <Grid ColumnSpacing="12" RowSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Quick Internet Fix -->
+                    <Button x:Name="BtnQuickFix" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                            Padding="14,12" Click="OnQuickInternetFix">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <Border CornerRadius="8" Padding="8" Background="#1A10B981">
+                                <FontIcon Glyph="&#xE945;" FontSize="20" Foreground="#10B981"/>
+                            </Border>
+                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                <TextBlock Text="Quick Internet Fix  (Recommended First)" FontSize="13" FontWeight="SemiBold"/>
+                                <TextBlock Text="Flush DNS · Clear ARP · NetBIOS · Renew DHCP · Restart DNS Client. No reboot, keeps firewall."
+                                           FontSize="11" Foreground="Gray" TextWrapping="Wrap"/>
+                            </StackPanel>
                         </StackPanel>
-                    </StackPanel>
-                </Button>
+                    </Button>
+
+                    <!-- Proxy & Kill-Switch Rescue -->
+                    <Button x:Name="BtnProxyRescue" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                            Padding="14,12" Click="OnProxyRescue">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <Border CornerRadius="8" Padding="8" Background="#1A0078D4">
+                                <FontIcon Glyph="&#xE72E;" FontSize="20" Foreground="#0078D4"/>
+                            </Border>
+                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                <TextBlock Text="Proxy &amp; Kill-Switch Rescue" FontSize="13" FontWeight="SemiBold"/>
+                                <TextBlock Text="Clears stuck WinHTTP &amp; system proxy, restores outbound firewall policy, flushes DNS."
+                                           FontSize="11" Foreground="Gray" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Button>
+
+                    <!-- Adapter Refresh -->
+                    <Button x:Name="BtnAdapterRefresh" Grid.Row="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                            Padding="14,12" Click="OnAdapterRefresh">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <Border CornerRadius="8" Padding="8" Background="#1AF59E0B">
+                                <FontIcon Glyph="&#xE839;" FontSize="20" Foreground="#F59E0B"/>
+                            </Border>
+                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                <TextBlock Text="Restart Adapters &amp; Network Services" FontSize="13" FontWeight="SemiBold"/>
+                                <TextBlock Text="Soft-restarts active NICs + Dnscache/Dhcp/NlaSvc/netprofm, sets TCP Auto-Tuning Normal."
+                                           FontSize="11" Foreground="Gray" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Button>
+
+                    <!-- Deep Stack Repair (keep firewall) -->
+                    <Button x:Name="BtnDeepRepair" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                            Padding="14,12" Click="OnDeepStackRepair">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <Border CornerRadius="8" Padding="8" Background="#1AA855F7">
+                                <FontIcon Glyph="&#xE777;" FontSize="20" Foreground="#A855F7"/>
+                            </Border>
+                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                <TextBlock Text="Deep TCP/IP Repair  (Keeps Firewall Rules)" FontSize="13" FontWeight="SemiBold"/>
+                                <TextBlock Text="Resets Winsock, IPv4/IPv6, TCP global, WinHTTP proxy, ARP &amp; DNS. Reboot recommended."
+                                           FontSize="11" Foreground="Gray" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <!-- ═══ Individual Fix Tools ═══ -->
+                <TextBlock Text="Individual Fix Tools" FontSize="13" FontWeight="SemiBold"/>
+                <Grid ColumnSpacing="8" RowSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <Button Grid.Row="0" Grid.Column="0" HorizontalAlignment="Stretch" Padding="10,8" Click="OnSingleFix" Tag="flush_dns" Content="Flush DNS Cache"/>
+                    <Button Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch" Padding="10,8" Click="OnSingleFix" Tag="register_dns" Content="Register DNS"/>
+                    <Button Grid.Row="0" Grid.Column="2" HorizontalAlignment="Stretch" Padding="10,8" Click="OnSingleFix" Tag="flush_arp" Content="Clear ARP Cache"/>
+                    <Button Grid.Row="0" Grid.Column="3" HorizontalAlignment="Stretch" Padding="10,8" Click="OnSingleFix" Tag="purge_netbios" Content="Purge NetBIOS"/>
+
+                    <Button Grid.Row="1" Grid.Column="0" HorizontalAlignment="Stretch" Padding="10,8" Click="OnSingleFix" Tag="renew_dhcp" Content="Release &amp; Renew IP"/>
+                    <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" Padding="10,8" Click="OnSingleFix" Tag="restart_services" Content="Restart Net Services"/>
+                    <Button Grid.Row="1" Grid.Column="2" HorizontalAlignment="Stretch" Padding="10,8" Click="OnSingleFix" Tag="reset_winhttp" Content="Reset WinHTTP Proxy"/>
+                    <Button Grid.Row="1" Grid.Column="3" HorizontalAlignment="Stretch" Padding="10,8" Click="OnSingleFix" Tag="disable_sysproxy" Content="Disable System Proxy"/>
+
+                    <Button Grid.Row="2" Grid.Column="0" HorizontalAlignment="Stretch" Padding="10,8" Click="OnSingleFix" Tag="dns_cloudflare" Content="DNS → Cloudflare (1.1.1.1)"/>
+                    <Button Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch" Padding="10,8" Click="OnSingleFix" Tag="dns_google" Content="DNS → Google (8.8.8.8)"/>
+                    <Button Grid.Row="2" Grid.Column="2" HorizontalAlignment="Stretch" Padding="10,8" Click="OnSingleFix" Tag="dns_quad9" Content="DNS → Quad9 (9.9.9.9)"/>
+                    <Button Grid.Row="2" Grid.Column="3" HorizontalAlignment="Stretch" Padding="10,8" Click="OnSingleFix" Tag="dns_dhcp" Content="DNS → Automatic (DHCP)"/>
+                </Grid>
+
+                <!-- Secondary single fixes + Danger Zone -->
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Border CornerRadius="10" Padding="14,10"
+                            Background="#14E02020"
+                            BorderBrush="#40E02020" BorderThickness="1">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <FontIcon Glyph="&#xE7BA;" FontSize="18" Foreground="#E02020" VerticalAlignment="Center"/>
+                            <TextBlock Text="Danger Zone: Nuclear Reset resets Windows Firewall policy too (removes all custom rules)."
+                                       FontSize="11" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
+                    <Button Grid.Column="1" Padding="12,10" Click="OnSingleFix" Tag="reset_ipv6" Content="Reset IPv6 / Teredo"/>
+                    <Button x:Name="ResetAllBtn" Grid.Column="2" Padding="14,10" Click="OnRunReset">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE777;" FontSize="14" Foreground="#E02020"/>
+                            <TextBlock Text="Full Nuclear Reset" FontWeight="SemiBold"/>
+                        </StackPanel>
+                    </Button>
+                </Grid>
 
                 <!-- Progress -->
-                <ProgressBar x:Name="ResetProgress" IsIndeterminate="True"
-                             Visibility="Collapsed" Height="4"/>
+                <ProgressBar x:Name="ResetProgress" IsIndeterminate="True" Visibility="Collapsed" Height="4"/>
 
                 <!-- Log output -->
                 <Border CornerRadius="12" Padding="0"
                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
                     <StackPanel>
-                        <Border Padding="14,10"
+                        <Border Padding="14,8"
                                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
-                            <TextBlock Text="Reset Log" FontSize="12" FontWeight="SemiBold"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Repair Log" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <Button Grid.Column="1" Content="Copy Log" FontSize="11" Padding="8,3" Margin="0,0,6,0" Click="OnCopyLog"/>
+                                <Button Grid.Column="2" Content="Clear" FontSize="11" Padding="8,3" Click="OnClearLog"/>
+                            </Grid>
                         </Border>
-                        <ScrollViewer Height="300" Padding="14,10">
+                        <ScrollViewer x:Name="LogScroller" Height="230" Padding="14,10">
                             <TextBlock x:Name="ResetLog"
                                        FontFamily="Cascadia Code, Consolas"
-                                       FontSize="12" TextWrapping="Wrap"
+                                       FontSize="11.5" TextWrapping="Wrap"
                                        IsTextSelectionEnabled="True"
-                                       Text="Click 'Full Network Reset' to begin…"/>
+                                       Text="Ready. Click 'Diagnose Connection' or pick a repair mode above."/>
                         </ScrollViewer>
                     </StackPanel>
                 </Border>

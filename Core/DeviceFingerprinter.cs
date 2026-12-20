@@ -459,7 +459,10 @@ public static class DeviceFingerprinter
                 }
             }
         }
-        catch { }
+        catch (Exception ex)
+{
+    System.Diagnostics.Debug.WriteLine($"[DeviceFingerprinter] {ex.GetType().Name}: {ex.Message}");
+}
         return null;
     }
 
@@ -544,7 +547,10 @@ public static class DeviceFingerprinter
             var sm = Regex.Match(response, @"Server:\s*([^\r\n]{1,60})");
             if (sm.Success) return sm.Groups[1].Value.Trim();
         }
-        catch { }
+        catch (Exception ex)
+{
+    System.Diagnostics.Debug.WriteLine($"[DeviceFingerprinter] {ex.GetType().Name}: {ex.Message}");
+}
         return null;
     }
 
@@ -613,7 +619,10 @@ public static class DeviceFingerprinter
                 pos += rdlength;
             }
         }
-        catch { }
+        catch (Exception ex)
+{
+    System.Diagnostics.Debug.WriteLine($"[DeviceFingerprinter] {ex.GetType().Name}: {ex.Message}");
+}
         return null;
     }
 

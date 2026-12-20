@@ -25,8 +25,48 @@ public static class FirewallService
 
     public static void EnsureFirewallEnabled()
     {
-        try { RunNetsh("advfirewall set allprofiles state on"); } catch { }
+        try { ElevatedRunner.RunNetsh("advfirewall set allprofiles state on"); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[FirewallService] {ex.GetType().Name}: {ex.Message}");
+        }
     }
+
+    /// <summary>Returns live enabled state of the Domain, Private, and Public firewall profiles.</summary>
+    public static (bool domain, bool priv, bool pub) GetProfileStates()
+    {
+        bool d = false, p = false, pub = false;
+        try
+        {
+            var (_, output) = ElevatedRunner.RunDirect("netsh", "advfirewall show allprofiles state", 8_000);
+            string current = "";
+            foreach (var raw in output.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string line = raw.Trim();
+                if (line.StartsWith("Domain Profile", StringComparison.OrdinalIgnoreCase))  current = "domain";
+                else if (line.StartsWith("Private Profile", StringComparison.OrdinalIgnoreCase)) current = "private";
+                else if (line.StartsWith("Public Profile", StringComparison.OrdinalIgnoreCase))  current = "public";
+                else if (line.StartsWith("State", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool on = line.Contains("ON", StringComparison.OrdinalIgnoreCase);
+                    if (current == "domain") d = on;
+                    else if (current == "private") p = on;
+                    else if (current == "public") pub = on;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[FirewallService] GetProfileStates failed: {ex.Message}");
+        }
+        return (d, p, pub);
+    }
+
+    /// <summary>Strips double quotes and control characters so arguments cannot break netsh quoting.</summary>
+    public static string SanitizeNetshValue(string? value)
+        => string.IsNullOrEmpty(value)
+            ? string.Empty
+            : value.Replace("\"", "").Replace("\r", "").Replace("\n", "").Trim();
 
     // ─────────────────────────────────────────────────────────────────────────
     // App-level block / unblock
@@ -44,9 +84,104 @@ public static class FirewallService
     {
         string ruleIn  = $"WinNetControl_Block_{appName}_In";
         string ruleOut = $"WinNetControl_Block_{appName}_Out";
+
+        // Primary: netsh advfirewall
         ElevatedRunner.RunNetsh($"advfirewall firewall delete rule name=\"{ruleIn}\"");
         ElevatedRunner.RunNetsh($"advfirewall firewall delete rule name=\"{ruleOut}\"");
+
+        // Fallback: PowerShell Remove-NetFirewallRule handles rules stuck with netsh error 0x2
+        // (Windows Firewall internal corruption that netsh cannot recover from)
+        RemoveRuleViaPowerShell(ruleIn);
+        RemoveRuleViaPowerShell(ruleOut);
+
         HistoryLogService.AddLog("Firewall Rule Removed", appName, "Removed both Inbound and Outbound block rules");
+    }
+
+    /// <summary>
+    /// Uses PowerShell's Remove-NetFirewallRule as a fallback when netsh returns
+    /// "An unrecoverable Windows Defender Firewall error (0x2)".
+    /// </summary>
+    private static void RemoveRuleViaPowerShell(string ruleName)
+    {
+        try
+        {
+            string safe = ruleName.Replace("'", "''");
+            ElevatedRunner.RunPowerShell(
+                $"Remove-NetFirewallRule -DisplayName '{safe}' -ErrorAction SilentlyContinue; " +
+                $"Remove-NetFirewallRule -Name '{safe}' -ErrorAction SilentlyContinue");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[FirewallService] PowerShell fallback failed for '{ruleName}': {ex.Message}");
+        }
+    }
+
+    /// <summary>Enables or disables an existing Windows Firewall rule by display name.</summary>
+    public static (bool ok, string output) SetRuleEnabled(string ruleName, bool enabled)
+    {
+        string safe = SanitizeNetshValue(ruleName);
+        if (string.IsNullOrEmpty(safe)) return (false, "Invalid rule name.");
+        string flag = enabled ? "yes" : "no";
+        var res = ElevatedRunner.RunNetsh($"advfirewall firewall set rule name=\"{safe}\" new enable={flag}");
+        if (res.ok)
+            HistoryLogService.AddLog("Firewall Rule Updated", safe, $"Set Enabled = {enabled}");
+        return res;
+    }
+
+    /// <summary>Adds a custom firewall rule with full direction, action, protocol, port, IP, program, and profile control.</summary>
+    public static (bool ok, string output) AddCustomRule(
+        string name,
+        string direction = "out",
+        string action = "block",
+        string protocol = "any",
+        string remoteIp = "",
+        string localPort = "",
+        string remotePort = "",
+        string program = "",
+        string profile = "any",
+        string description = "")
+    {
+        string safeName = SanitizeNetshValue(name);
+        if (string.IsNullOrEmpty(safeName)) return (false, "Rule name is required.");
+
+        string safeDir   = direction.Equals("in", StringComparison.OrdinalIgnoreCase) ? "in" : "out";
+        string safeAct   = action.Equals("allow", StringComparison.OrdinalIgnoreCase) ? "allow" : "block";
+        string safeProto = SanitizeNetshValue(protocol).ToUpperInvariant();
+        if (string.IsNullOrEmpty(safeProto)) safeProto = "ANY";
+
+        var sb = new System.Text.StringBuilder();
+        sb.Append($"advfirewall firewall add rule name=\"{safeName}\" dir={safeDir} action={safeAct} protocol={safeProto} enable=yes");
+
+        string safeProf = SanitizeNetshValue(profile).ToLowerInvariant();
+        if (!string.IsNullOrEmpty(safeProf) && safeProf != "all")
+            sb.Append($" profile={safeProf}");
+
+        string safeIp = SanitizeNetshValue(remoteIp);
+        if (!string.IsNullOrEmpty(safeIp))
+            sb.Append($" remoteip=\"{safeIp}\"");
+
+        // netsh only accepts ports for TCP/UDP
+        bool isPortProto = safeProto == "TCP" || safeProto == "UDP";
+        if (isPortProto)
+        {
+            string safeLp = SanitizeNetshValue(localPort);
+            string safeRp = SanitizeNetshValue(remotePort);
+            if (!string.IsNullOrEmpty(safeLp) && safeLp != "0") sb.Append($" localport={safeLp}");
+            if (!string.IsNullOrEmpty(safeRp) && safeRp != "0") sb.Append($" remoteport={safeRp}");
+        }
+
+        string safeProg = SanitizeNetshValue(program);
+        if (!string.IsNullOrEmpty(safeProg))
+            sb.Append($" program=\"{safeProg}\"");
+
+        string safeDesc = SanitizeNetshValue(description);
+        if (!string.IsNullOrEmpty(safeDesc))
+            sb.Append($" description=\"{safeDesc}\"");
+
+        var res = ElevatedRunner.RunNetsh(sb.ToString());
+        if (res.ok)
+            HistoryLogService.AddLog("Firewall Rule Added", safeName, $"dir={safeDir}, action={safeAct}, proto={safeProto}");
+        return res;
     }
 
     public static void BlockAppInbound(string appName, string appPath)
@@ -64,20 +199,25 @@ public static class FirewallService
         if (string.IsNullOrWhiteSpace(appPath)) return;
         string rule = OutboundRuleName(appName);
         DeleteRule(rule);
-        RunNetsh($"advfirewall firewall add rule name=\"{rule}\" " +
+        // FIX Bug#2: use ElevatedRunner.RunNetsh (not private RunNetsh) so elevation works when not admin
+        ElevatedRunner.RunNetsh($"advfirewall firewall add rule name=\"{rule}\" " +
                  $"dir=out action=block program=\"{appPath}\" enable=yes");
         HistoryLogService.AddLog("Firewall Rule Added", appName, $"Direction: Outbound, Path: {appPath}");
     }
 
     public static void UnblockAppOutbound(string appName)
     {
-        DeleteRule(OutboundRuleName(appName));
+        string rule = OutboundRuleName(appName);
+        DeleteRule(rule);
+        RemoveRuleViaPowerShell(rule);
         HistoryLogService.AddLog("Firewall Rule Removed", appName, "Removed Outbound block rule");
     }
 
     public static void UnblockAppInbound(string appName)
     {
-        DeleteRule(InboundRuleName(appName));
+        string rule = InboundRuleName(appName);
+        DeleteRule(rule);
+        RemoveRuleViaPowerShell(rule);
         HistoryLogService.AddLog("Firewall Rule Removed", appName, "Removed Inbound block rule");
     }
 
@@ -87,37 +227,48 @@ public static class FirewallService
 
     public static void BlockConnection(string appPath, string remoteAddress,
                                        int remotePort, int localPort,
-                                       bool blockInbound = true, bool blockOutbound = true)
+                                       bool blockInbound = true, bool blockOutbound = true,
+                                       string protocol = "TCP")
     {
         if (string.IsNullOrWhiteSpace(remoteAddress) || remoteAddress == "*") return;
+        string safeAddr = SanitizeNetshValue(remoteAddress);
+        string safePath = SanitizeNetshValue(appPath);
+        string safeProto = string.IsNullOrWhiteSpace(protocol) ? "TCP" : SanitizeNetshValue(protocol).ToUpperInvariant();
+        string tag = $"{safeAddr.Replace(':', '-')}_{remotePort}_{localPort}";
+        string portPart = remotePort > 0 && (safeProto == "TCP" || safeProto == "UDP")
+            ? $"remoteport={remotePort} " : "";
+        string progPart = string.IsNullOrWhiteSpace(safePath) ? "" : $"program=\"{safePath}\" ";
 
-        string tag = $"{remoteAddress}_{remotePort}_{localPort}";
         if (blockInbound)
         {
             string rule = $"WinNetControl_ConnIn_{tag}";
             DeleteRule(rule);
-            RunNetsh($"advfirewall firewall add rule name=\"{rule}\" dir=in action=block " +
-                     $"remoteip=\"{remoteAddress}\" remoteport={remotePort} " +
-                     (string.IsNullOrWhiteSpace(appPath) ? "" : $"program=\"{appPath}\" ") +
-                     "protocol=TCP enable=yes");
+            ElevatedRunner.RunNetsh($"advfirewall firewall add rule name=\"{rule}\" dir=in action=block " +
+                     $"remoteip=\"{safeAddr}\" {portPart}{progPart}protocol={safeProto} enable=yes");
         }
         if (blockOutbound)
         {
             string rule = $"WinNetControl_ConnOut_{tag}";
             DeleteRule(rule);
-            RunNetsh($"advfirewall firewall add rule name=\"{rule}\" dir=out action=block " +
-                     $"remoteip=\"{remoteAddress}\" remoteport={remotePort} " +
-                     (string.IsNullOrWhiteSpace(appPath) ? "" : $"program=\"{appPath}\" ") +
-                     "protocol=TCP enable=yes");
+            ElevatedRunner.RunNetsh($"advfirewall firewall add rule name=\"{rule}\" dir=out action=block " +
+                     $"remoteip=\"{safeAddr}\" {portPart}{progPart}protocol={safeProto} enable=yes");
         }
     }
 
     public static void UnblockConnection(string appPath, string remoteAddress,
                                          int remotePort, int localPort)
     {
-        string tag = $"{remoteAddress}_{remotePort}_{localPort}";
+        string safeAddr = SanitizeNetshValue(remoteAddress);
+        string tag = $"{safeAddr.Replace(':', '-')}_{remotePort}_{localPort}";
         DeleteRule($"WinNetControl_ConnIn_{tag}");
         DeleteRule($"WinNetControl_ConnOut_{tag}");
+        // Also remove legacy un-sanitized tag if present
+        string legacyTag = $"{safeAddr}_{remotePort}_{localPort}";
+        if (legacyTag != tag)
+        {
+            DeleteRule($"WinNetControl_ConnIn_{legacyTag}");
+            DeleteRule($"WinNetControl_ConnOut_{legacyTag}");
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -140,17 +291,16 @@ public static class FirewallService
 
     public static bool RuleExists(string ruleName)
     {
-        var psi = new ProcessStartInfo("netsh",
-            $"advfirewall firewall show rule name=\"{ruleName}\"")
-        {
-            UseShellExecute        = false,
-            RedirectStandardOutput = true,
-            CreateNoWindow         = true
-        };
-        using var p = Process.Start(psi);
-        string output = p?.StandardOutput.ReadToEnd() ?? "";
-        p?.WaitForExit();
-        return output.Contains(ruleName, StringComparison.OrdinalIgnoreCase);
+        string safe = SanitizeNetshValue(ruleName);
+        if (string.IsNullOrEmpty(safe)) return false;
+
+        var (ok, output) = ElevatedRunner.RunDirect("netsh", $"advfirewall firewall show rule name=\"{safe}\"", 10_000);
+        if (!ok || string.IsNullOrEmpty(output)) return false;
+
+        string pattern = @"^Rule Name:\s*" + System.Text.RegularExpressions.Regex.Escape(safe) + @"\s*$";
+        return System.Text.RegularExpressions.Regex.IsMatch(
+            output, pattern,
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Multiline);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -178,8 +328,28 @@ public static class FirewallService
     public static (bool ok, string output) ResetFirewallDefaults()
         => RunNetshResult("advfirewall reset");
 
+    /// <summary>
+    /// Deletes only rules whose name starts with "WinNetControl".
+    /// FIX Bug#1: the previous implementation ran "delete rule name=all" which
+    /// wiped every firewall rule on the system, including built-in Windows rules.
+    /// </summary>
     public static void DeleteAllWinNetControlRules()
-        => RunNetsh("advfirewall firewall delete rule name=all");
+    {
+        var (_, output) = ElevatedRunner.RunDirect("netsh", "advfirewall firewall show rule name=all", 30_000);
+        if (string.IsNullOrWhiteSpace(output)) return;
+        var blocks = output.Split(new[] { "\r\n\r\n", "\n\n" }, StringSplitOptions.RemoveEmptyEntries);
+        var seen = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var block in blocks)
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(
+                block, @"Rule Name:\s*(.+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!match.Success) continue;
+            string name = match.Groups[1].Value.Trim();
+            if (!name.StartsWith("WinNetControl", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!seen.Add(name)) continue;
+            ElevatedRunner.RunNetsh($"advfirewall firewall delete rule name=\"{SanitizeNetshValue(name)}\"");
+        }
+    }
 
     // ─────────────────────────────────────────────────────────────────────────
     // Open system dialogs
@@ -216,7 +386,10 @@ public static class FirewallService
                 .OpenSubKey(StartupKeyPath, writable: true);
             key?.SetValue(StartupValueName, $"\"{exePath}\"");
         }
-        catch { }
+        catch (Exception ex)
+{
+    System.Diagnostics.Debug.WriteLine($"[FirewallService] {ex.GetType().Name}: {ex.Message}");
+}
     }
 
     public static bool IsStartupEnabled()
@@ -238,7 +411,10 @@ public static class FirewallService
                 .OpenSubKey(StartupKeyPath, writable: true);
             key?.DeleteValue(StartupValueName, throwOnMissingValue: false);
         }
-        catch { }
+        catch (Exception ex)
+{
+    System.Diagnostics.Debug.WriteLine($"[FirewallService] {ex.GetType().Name}: {ex.Message}");
+}
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -264,62 +440,20 @@ public static class FirewallService
     private static string OutboundRuleName(string appName) => $"WinNetControl_Block_{appName}_Out";
 
     private static void DeleteRule(string ruleName)
-        => RunNetsh($"advfirewall firewall delete rule name=\"{ruleName}\"");
+        => ElevatedRunner.RunNetsh($"advfirewall firewall delete rule name=\"{SanitizeNetshValue(ruleName)}\"");
 
     // ─────────────────────────────────────────────────────────────────────────
-    // Internal runners
+    // Internal runners (delegated to ElevatedRunner for safe elevation & timeouts)
     // ─────────────────────────────────────────────────────────────────────────
 
     private static void RunNetsh(string args)
-    {
-        try
-        {
-            var psi = new ProcessStartInfo("netsh", args)
-            {
-                UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, RedirectStandardError = true
-            };
-            using var p = Process.Start(psi);
-            p?.WaitForExit(8_000);
-        }
-        catch { }
-    }
+        => ElevatedRunner.RunNetsh(args);
 
     private static (bool ok, string error) RunNetshResult(string args)
-    {
-        try
-        {
-            var psi = new ProcessStartInfo("netsh", args)
-            {
-                UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, RedirectStandardError = true
-            };
-            using var p = Process.Start(psi)!;
-            string stdout = p.StandardOutput.ReadToEnd();
-            string stderr = p.StandardError.ReadToEnd();
-            p.WaitForExit(10_000);
-            bool ok = p.ExitCode == 0;
-            return (ok, ok ? stdout.Trim() : stderr.Trim().Length > 0 ? stderr.Trim() : stdout.Trim());
-        }
-        catch (Exception ex) { return (false, ex.Message); }
-    }
+        => ElevatedRunner.RunNetsh(args);
 
     private static (bool ok, string output) RunCmd(string exe, string args)
-    {
-        try
-        {
-            var psi = new ProcessStartInfo(exe, args)
-            {
-                UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, RedirectStandardError = true
-            };
-            using var p = Process.Start(psi)!;
-            string out_ = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(10_000);
-            return (p.ExitCode == 0, out_.Trim());
-        }
-        catch (Exception ex) { return (false, ex.Message); }
-    }
+        => ElevatedRunner.RunExecutable(exe, args);
 
     private static void ShellStart(string path, string args = "")
     {
@@ -328,7 +462,10 @@ public static class FirewallService
             Process.Start(new ProcessStartInfo(path, args)
                 { UseShellExecute = true });
         }
-        catch { }
+        catch (Exception ex)
+{
+    System.Diagnostics.Debug.WriteLine($"[FirewallService] {ex.GetType().Name}: {ex.Message}");
+}
     }
 
     // ── Rule Export / Import (#4 / #37) ──────────────────────────────────────

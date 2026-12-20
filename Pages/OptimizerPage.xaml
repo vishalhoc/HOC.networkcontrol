@@ -17,14 +17,17 @@
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
             <Grid>
-                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" Spacing="12">
                     <Border CornerRadius="10" Padding="10" Background="{ThemeResource LayerFillColorDefaultBrush}">
                         <FontIcon Glyph="&#xEC4A;" FontSize="22" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
                     </Border>
                     <StackPanel VerticalAlignment="Center" Spacing="2">
                         <TextBlock Text="Network Optimizer" FontSize="18" FontWeight="SemiBold"/>
-                        <TextBlock Text="TCP/IP · Nagle · Autotuning · DNS cache · Receive window" FontSize="12" Foreground="Gray"/>
+                        <TextBlock Text="One-click profiles · TCP/IP · Nagle · Congestion Control · DNS TTL · MTU Discovery" FontSize="12" Foreground="Gray"/>
                     </StackPanel>
                 </StackPanel>
                 <Button Grid.Column="1" Padding="12,6" Click="OnCheckStatus" VerticalAlignment="Center">
@@ -39,27 +42,72 @@
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
             <StackPanel Spacing="14" Padding="16,14,16,24">
 
-                <!-- Warning -->
+                <!-- 4 One-Click Professional Profiles -->
+                <TextBlock Text="One-Click Optimization Profiles" FontSize="13" FontWeight="SemiBold"/>
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <Button x:Name="ProfileGamingBtn" HorizontalAlignment="Stretch" Padding="12,12" Click="OnApplyProfile" Tag="gaming">
+                        <StackPanel Spacing="4" HorizontalAlignment="Center">
+                            <FontIcon Glyph="&#xE7FC;" FontSize="20" Foreground="#10B981"/>
+                            <TextBlock Text="Gaming / Low Ping" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                            <TextBlock Text="Nagle off · Throttle off · Fast RTO" FontSize="10" Foreground="Gray" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+
+                    <Button x:Name="ProfileThroughputBtn" Grid.Column="1" HorizontalAlignment="Stretch" Padding="12,12" Click="OnApplyProfile" Tag="throughput">
+                        <StackPanel Spacing="4" HorizontalAlignment="Center">
+                            <FontIcon Glyph="&#xE896;" FontSize="20" Foreground="#0078D4"/>
+                            <TextBlock Text="Max Throughput" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                            <TextBlock Text="RSS on · ECN on · CUBIC · Big TTL" FontSize="10" Foreground="Gray" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+
+                    <Button x:Name="ProfileBalancedBtn" Grid.Column="2" HorizontalAlignment="Stretch" Padding="12,12" Click="OnApplyProfile" Tag="balanced">
+                        <StackPanel Spacing="4" HorizontalAlignment="Center">
+                            <FontIcon Glyph="&#xE945;" FontSize="20" Foreground="#F59E0B"/>
+                            <TextBlock Text="Balanced" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                            <TextBlock Text="Autotune Normal · RSS on · Safe" FontSize="10" Foreground="Gray" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+
+                    <Button x:Name="ProfileDefaultBtn" Grid.Column="3" HorizontalAlignment="Stretch" Padding="12,12" Click="OnApplyProfile" Tag="defaults">
+                        <StackPanel Spacing="4" HorizontalAlignment="Center">
+                            <FontIcon Glyph="&#xE777;" FontSize="20" Foreground="#9CA3AF"/>
+                            <TextBlock Text="Restore Defaults" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                            <TextBlock Text="Stock Windows TCP/IP &amp; registry" FontSize="10" Foreground="Gray" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <!-- Optimal MTU Discovery Tool -->
                 <Border CornerRadius="10" Padding="14"
-                        Background="#1AFBBC05"
-                        BorderBrush="#40FBBC05" BorderThickness="1">
-                    <StackPanel Orientation="Horizontal" Spacing="10">
-                        <FontIcon Glyph="&#xE7BA;" FontSize="20" Foreground="#FBBC05" VerticalAlignment="Center"/>
-                        <TextBlock TextWrapping="Wrap" FontSize="12"
-                            Text="Administrator rights required. Some tweaks apply immediately; others need a restart. A system restore point is recommended before applying."/>
-                    </StackPanel>
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="Optimal MTU Discovery" FontSize="12" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="MtuStatusText" FontSize="11" Foreground="Gray"
+                                       Text="Finds the largest unfragmented packet size to avoid slow browsing and packet drops."/>
+                        </StackPanel>
+                        <Button x:Name="MtuFindBtn" Grid.Column="1" Padding="12,6" Click="OnFindOptimalMtu" Content="Detect Optimal MTU"/>
+                        <Button x:Name="MtuApplyBtn" Grid.Column="2" Padding="12,6" Click="OnApplyOptimalMtu"
+                                Content="Apply MTU" IsEnabled="False" Style="{ThemeResource AccentButtonStyle}"/>
+                    </Grid>
                 </Border>
 
-                <!-- One-click full optimize -->
-                <Button HorizontalAlignment="Stretch" Padding="18,14" Click="OnFullOptimize">
-                    <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center">
-                        <FontIcon Glyph="&#xEC4A;" FontSize="24" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
-                        <StackPanel>
-                            <TextBlock Text="Apply All Optimizations" FontSize="14" FontWeight="SemiBold"/>
-                            <TextBlock Text="Applies all tweaks below in one click" FontSize="11" Foreground="Gray"/>
-                        </StackPanel>
-                    </StackPanel>
-                </Button>
+                <!-- Progress -->
+                <ProgressBar x:Name="OptProgress" IsIndeterminate="True" Visibility="Collapsed" Height="4"/>
 
                 <!-- Tweaks grid -->
                 <Grid ColumnSpacing="12" RowSpacing="12">
@@ -68,7 +116,7 @@
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions>
-                        <RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/>
+                        <RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/>
                     </Grid.RowDefinitions>
 
                     <!-- TCP Autotuning -->
@@ -79,7 +127,7 @@
                             <TextBlock Text="TCP Receive Window Autotuning" FontSize="12" FontWeight="SemiBold"/>
                             <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="Gray"
                                 Text="Controls how Windows adjusts the receive buffer. 'Normal' is best for most connections."/>
-                            <TextBlock x:Name="AutotuneStatus" Text="" FontSize="11" Foreground="#107C10"/>
+                            <TextBlock x:Name="AutotuneStatus" Text="—" FontSize="11" Foreground="#10B981"/>
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="autotune_normal">Normal</Button>
                                 <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="autotune_disabled">Disabled</Button>
@@ -95,8 +143,8 @@
                         <StackPanel Spacing="8">
                             <TextBlock Text="Nagle's Algorithm" FontSize="12" FontWeight="SemiBold"/>
                             <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="Gray"
-                                Text="Bundles small packets to reduce network overhead. Disable for gaming/interactive apps to reduce latency."/>
-                            <TextBlock x:Name="NagleStatus" Text="" FontSize="11" Foreground="#107C10"/>
+                                Text="Bundles small packets to reduce overhead. Disable for gaming/real-time apps to lower latency."/>
+                            <TextBlock x:Name="NagleStatus" Text="—" FontSize="11" Foreground="#10B981"/>
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="nagle_disable">Disable (Gaming)</Button>
                                 <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="nagle_enable">Enable (Default)</Button>
@@ -111,12 +159,12 @@
                         <StackPanel Spacing="8">
                             <TextBlock Text="DNS Cache TTL" FontSize="12" FontWeight="SemiBold"/>
                             <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="Gray"
-                                Text="Sets how long resolved DNS entries are cached. Higher = faster browsing but stale entries."/>
-                            <TextBlock x:Name="DnsCacheStatus" Text="" FontSize="11" Foreground="#107C10"/>
+                                Text="How long resolved DNS entries are cached. Also disables negative caching of failed lookups."/>
+                            <TextBlock x:Name="DnsCacheStatus" Text="—" FontSize="11" Foreground="#10B981"/>
                             <StackPanel Orientation="Horizontal" Spacing="6">
-                                <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="dnscache_max">Max (3600s)</Button>
-                                <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="dnscache_default">Default (86400s)</Button>
+                                <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="dnscache_max">3600s + No Neg</Button>
                                 <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="dnscache_low">Low (300s)</Button>
+                                <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="dnscache_default">Default</Button>
                             </StackPanel>
                         </StackPanel>
                     </Border>
@@ -128,8 +176,8 @@
                         <StackPanel Spacing="8">
                             <TextBlock Text="Network Throttling Index" FontSize="12" FontWeight="SemiBold"/>
                             <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="Gray"
-                                Text="Windows limits multimedia packets to 10/s by default. Disable throttling for gaming or high-throughput."/>
-                            <TextBlock x:Name="ThrottleStatus" Text="" FontSize="11" Foreground="#107C10"/>
+                                Text="Windows limits multimedia network packets by default. Disable for gaming or high-throughput."/>
+                            <TextBlock x:Name="ThrottleStatus" Text="—" FontSize="11" Foreground="#10B981"/>
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="throttle_off">Disable (Gaming)</Button>
                                 <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="throttle_on">Enable (Default)</Button>
@@ -144,7 +192,8 @@
                         <StackPanel Spacing="8">
                             <TextBlock Text="TCP Timestamps" FontSize="12" FontWeight="SemiBold"/>
                             <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="Gray"
-                                Text="Adds timestamps to TCP packets. Slightly increases overhead. Disable for marginal speed gains."/>
+                                Text="Adds 12-byte timestamps to TCP packets. Disable for slightly lower overhead on clean links."/>
+                            <TextBlock x:Name="TimestampsStatus" Text="—" FontSize="11" Foreground="#10B981"/>
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="timestamps_off">Disable</Button>
                                 <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="timestamps_on">Enable (Default)</Button>
@@ -160,6 +209,7 @@
                             <TextBlock Text="Receive Side Scaling (RSS)" FontSize="12" FontWeight="SemiBold"/>
                             <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="Gray"
                                 Text="Distributes network receive processing across multiple CPU cores for higher throughput."/>
+                            <TextBlock x:Name="RssStatus" Text="—" FontSize="11" Foreground="#10B981"/>
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="rss_on">Enable (Recommended)</Button>
                                 <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="rss_off">Disable</Button>
@@ -174,7 +224,8 @@
                         <StackPanel Spacing="8">
                             <TextBlock Text="ECN Capability" FontSize="12" FontWeight="SemiBold"/>
                             <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="Gray"
-                                Text="Explicit Congestion Notification. Can reduce packet loss on congested links."/>
+                                Text="Explicit Congestion Notification. Reduces packet drops on modern ECN-capable routers."/>
+                            <TextBlock x:Name="EcnStatus" Text="—" FontSize="11" Foreground="#10B981"/>
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="ecn_on">Enable</Button>
                                 <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="ecn_off">Disable (Default)</Button>
@@ -182,17 +233,50 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- Chimney Offload -->
+                    <!-- Congestion Control -->
                     <Border Grid.Row="3" Grid.Column="1" CornerRadius="10" Padding="14"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="TCP Congestion Provider" FontSize="12" FontWeight="SemiBold"/>
+                            <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="Gray"
+                                Text="CUBIC excels on high-speed broadband; CTCP balances latency and throughput."/>
+                            <TextBlock x:Name="CongestionStatus" Text="—" FontSize="11" Foreground="#10B981"/>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="cc_cubic">CUBIC</Button>
+                                <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="cc_ctcp">CTCP</Button>
+                                <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="cc_default">Default</Button>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Initial RTO / Fast Retrans -->
+                    <Border Grid.Row="4" CornerRadius="10" Padding="14"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Initial RTO &amp; SYN Retransmits" FontSize="12" FontWeight="SemiBold"/>
+                            <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="Gray"
+                                Text="Faster connection retry when a server doesn't respond (default: 1000–3000ms, 4 retrans)."/>
+                            <TextBlock x:Name="RtoStatus" Text="—" FontSize="11" Foreground="#10B981"/>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="rto_fast">Fast (2000ms / 2)</Button>
+                                <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="rto_default">Default (1000ms / 4)</Button>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Chimney Offload -->
+                    <Border Grid.Row="4" Grid.Column="1" CornerRadius="10" Padding="14"
                             Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                             BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
                         <StackPanel Spacing="8">
                             <TextBlock Text="TCP Chimney Offload" FontSize="12" FontWeight="SemiBold"/>
                             <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="Gray"
-                                Text="Offloads TCP processing to the NIC. Can improve CPU usage on high-throughput links."/>
+                                Text="Deprecated on modern Windows; keep disabled for best stability unless NIC explicitly needs it."/>
                             <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="chimney_off">Disable (Recommended)</Button>
                                 <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="chimney_on">Enable</Button>
-                                <Button Padding="8,5" FontSize="11" Click="OnTweak" Tag="chimney_off">Disable (Default)</Button>
                             </StackPanel>
                         </StackPanel>
                     </Border>
@@ -204,10 +288,10 @@
                         BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
                     <StackPanel Spacing="6">
                         <TextBlock Text="Action Log" FontSize="12" FontWeight="SemiBold"/>
-                        <ScrollViewer Height="120" VerticalScrollBarVisibility="Auto">
+                        <ScrollViewer Height="130" VerticalScrollBarVisibility="Auto">
                             <TextBlock x:Name="OptLog" FontFamily="Consolas" FontSize="11"
                                        IsTextSelectionEnabled="True" TextWrapping="Wrap"
-                                       Text="Ready. Apply tweaks above to see results."/>
+                                       Text="Ready. Choose a profile or apply individual tweaks above."/>
                         </ScrollViewer>
                     </StackPanel>
                 </Border>

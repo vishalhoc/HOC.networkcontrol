@@ -11,6 +11,29 @@
 
     <!-- Converters are declared globally in App.xaml and resolved via StaticResource -->
 
+    <Page.Resources>
+        <Flyout x:Key="BandwidthChartFlyout" Placement="Bottom">
+            <StackPanel Width="380" Spacing="8" Padding="8">
+                <TextBlock FontWeight="SemiBold" FontSize="13"/>
+                <Grid Height="120">
+                    <!-- Combined line -->
+                    <Polyline Stroke="#0078D4" StrokeThickness="1.5"
+                              HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
+                    <!-- Zero line -->
+                    <Line X1="0" X2="380" Y1="119" Y2="119"
+                          Stroke="{ThemeResource DividerStrokeColorDefaultBrush}" StrokeThickness="1"/>
+                </Grid>
+                <StackPanel Orientation="Horizontal" Spacing="16">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <Rectangle Width="12" Height="3" Fill="#0078D4" VerticalAlignment="Center"/>
+                        <TextBlock FontSize="11" Foreground="#0078D4"/>
+                    </StackPanel>
+                    <TextBlock FontSize="11" Foreground="Gray"/>
+                </StackPanel>
+            </StackPanel>
+        </Flyout>
+    </Page.Resources>
+
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>  <!-- Row 0: Action toolbar -->
@@ -40,6 +63,40 @@
 
             <!-- Right: action buttons -->
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+
+                <!-- Block New Apps — SplitButton with mode selector -->
+                <ToggleSplitButton x:Name="BlockNewBtn"
+                                   Padding="8,6"
+                                   IsChecked="{x:Bind ViewModel.BlockNewApps, Mode=TwoWay}"
+                                   ToolTipService.ToolTip="Auto-block new apps — left click to toggle, right arrow to pick scope">
+                    <ToggleSplitButton.Resources>
+                        <SolidColorBrush x:Key="SplitButtonBackground" Color="Transparent"/>
+                    </ToggleSplitButton.Resources>
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <FontIcon Glyph="&#xF140;" FontSize="13"/>
+                        <TextBlock Text="Block New" FontSize="12"/>
+                    </StackPanel>
+                    <ToggleSplitButton.Flyout>
+                        <MenuFlyout>
+                            <MenuFlyoutItem Text="Block All New Apps" Click="OnBlockNewModeAll">
+                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8D0;"/></MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem Text="Block 3rd-Party Only (Recommended)" Click="OnBlockNewModeThirdParty">
+                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8F4;"/></MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem Text="Block Windows Services" Click="OnBlockNewModeWinServices">
+                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE713;"/></MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem Text="Block Windows Apps" Click="OnBlockNewModeWinApps">
+                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7FC;"/></MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutSeparator/>
+                            <MenuFlyoutItem Text="Turn Off Block New" Click="OnBlockNewOff">
+                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE785;"/></MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                        </MenuFlyout>
+                    </ToggleSplitButton.Flyout>
+                </ToggleSplitButton>
 
                 <!-- Show offline blocked apps -->
                 <ToggleButton IsChecked="{x:Bind ViewModel.ShowOfflineBlockedApps, Mode=TwoWay}"
@@ -112,66 +169,60 @@
                     </Button.Flyout>
                 </Button>
 
-                <!-- Reset Data -->
-                <Button Padding="8,6" Click="OnResetDataClicked" ToolTipService.ToolTip="Reset all data usage counters">
+                <!-- HTTP Inspector (distinct globe icon — no longer duplicates Refresh icon!) -->
+                <Button Padding="8,6" Click="OnHttpInspectorClicked" ToolTipService.ToolTip="Open HTTP/HTTPS Inspector">
                     <StackPanel Orientation="Horizontal" Spacing="4">
-                        <FontIcon Glyph="&#xE74D;" FontSize="13"/>
-                        <TextBlock Text="Reset" FontSize="12"/>
+                        <FontIcon Glyph="&#xE774;" FontSize="14"/>
+                        <TextBlock Text="HTTP" FontSize="12"/>
                     </StackPanel>
                 </Button>
 
-                <!-- Export CSV -->
-                <Button Padding="8,6" Click="OnExportCsvClicked" ToolTipService.ToolTip="Export stats to CSV (Desktop)">
+                <!-- Emergency Lockdown -->
+                <Button x:Name="LockdownBtn" Padding="8,6" Click="OnEmergencyLockdown"
+                        ToolTipService.ToolTip="Block ALL apps except pinned/trusted ones"
+                        Style="{ThemeResource DefaultButtonStyle}">
+                    <Button.Resources>
+                        <SolidColorBrush x:Key="ButtonBackground" Color="#8B0000"/>
+                        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#B00000"/>
+                        <SolidColorBrush x:Key="ButtonForeground" Color="White"/>
+                        <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="White"/>
+                    </Button.Resources>
                     <StackPanel Orientation="Horizontal" Spacing="4">
-                        <FontIcon Glyph="&#xE7C3;" FontSize="13"/>
-                        <TextBlock Text="Export" FontSize="12"/>
+                        <FontIcon Glyph="&#xE72E;" FontSize="13"/>
+                        <TextBlock Text="Lockdown" FontSize="12"/>
                     </StackPanel>
                 </Button>
 
-                <!-- Bulk Actions -->
-                <Button Padding="8,6" Click="OnBulkSelectAll" ToolTipService.ToolTip="Select / deselect all visible apps">
+                <!-- Clean More overflow menu (keeps toolbar spacious on all screen sizes) -->
+                <Button Padding="8,6" ToolTipService.ToolTip="More actions (Export, Import, Reset, Rules)">
                     <StackPanel Orientation="Horizontal" Spacing="4">
-                        <FontIcon Glyph="&#xE73A;" FontSize="13"/>
-                        <TextBlock Text="Select All" FontSize="12"/>
+                        <FontIcon Glyph="&#xE712;" FontSize="14"/>
+                        <TextBlock Text="More" FontSize="12"/>
                     </StackPanel>
-                </Button>
-                <Button Padding="8,6" Click="OnBulkBlock"
-                        ToolTipService.ToolTip="Block all checked apps (select rows first)"
-                        Background="#CC3300">
-                    <StackPanel Orientation="Horizontal" Spacing="4">
-                        <FontIcon Glyph="&#xF140;" FontSize="13" Foreground="White"/>
-                        <TextBlock Text="Block Selected" FontSize="12" Foreground="White"/>
-                    </StackPanel>
-                </Button>
-                <Button Padding="8,6" Click="OnBulkUnblock"
-                        ToolTipService.ToolTip="Unblock all checked apps (select rows first)">
-                    <StackPanel Orientation="Horizontal" Spacing="4">
-                        <FontIcon Glyph="&#xE785;" FontSize="13"/>
-                        <TextBlock Text="Unblock Selected" FontSize="12"/>
-                    </StackPanel>
-                </Button>
-
-                <!-- HTTP Inspector -->
-                <Button Padding="8,6" Click="OnHttpInspectorClicked" ToolTipService.ToolTip="HTTP Inspector">
-                    <FontIcon Glyph="&#xE72C;" FontSize="16"/>
-                </Button>
-
-                <!-- Export Rules -->
-                <Button Padding="8,6" Click="OnExportRulesClicked"
-                        ToolTipService.ToolTip="Export all WinNetControl firewall rules to Desktop">
-                    <StackPanel Orientation="Horizontal" Spacing="4">
-                        <FontIcon Glyph="&#xEDE1;" FontSize="13"/>
-                        <TextBlock Text="Export Rules" FontSize="12"/>
-                    </StackPanel>
-                </Button>
-
-                <!-- Import Rules -->
-                <Button Padding="8,6" Click="OnImportRulesClicked"
-                        ToolTipService.ToolTip="Import WinNetControl firewall rules from Desktop backup">
-                    <StackPanel Orientation="Horizontal" Spacing="4">
-                        <FontIcon Glyph="&#xE896;" FontSize="13"/>
-                        <TextBlock Text="Import Rules" FontSize="12"/>
-                    </StackPanel>
+                    <Button.Flyout>
+                        <MenuFlyout>
+                            <MenuFlyoutItem Text="Export Stats (CSV)" Click="OnExportCsvClicked">
+                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7C3;"/></MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem Text="Export Rules (JSON)" Click="OnExportRulesClicked">
+                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEDE1;"/></MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem Text="Import Rules" Click="OnImportRulesClicked">
+                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE896;"/></MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutSeparator/>
+                            <MenuFlyoutItem Text="Open Firewall Manager" Click="OnOpenFirewallNav">
+                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEA18;"/></MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem Text="Open WFP Filters" Click="OnOpenWfpNav">
+                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE71C;"/></MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutSeparator/>
+                            <MenuFlyoutItem Text="Reset Data Counters" Click="OnResetDataClicked">
+                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE74D;"/></MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                        </MenuFlyout>
+                    </Button.Flyout>
                 </Button>
 
             </StackPanel>
@@ -184,84 +235,106 @@
                 BorderThickness="0,0,0,1">
             <StackPanel Spacing="6">
                 <!-- ── Primary toolbar row ── -->
-                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <Grid ColumnSpacing="8" VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
 
                     <!-- Filter -->
-                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                         <FontIcon Glyph="&#xE71C;" FontSize="12" Opacity="0.6" VerticalAlignment="Center"/>
-                        <TextBlock Text="Filter:" FontSize="12" Foreground="Gray" VerticalAlignment="Center"/>
                         <ComboBox ItemsSource="{x:Bind ViewModel.Filters}"
                                   SelectedItem="{x:Bind ViewModel.SelectedFilter, Mode=TwoWay}"
-                                  Width="140" Height="32"/>
+                                  Width="150" Height="32"/>
                     </StackPanel>
 
-                    <Rectangle Width="1" Height="22" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Center"/>
-
-                    <!-- Sort By -->
-                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <!-- Sort By (widened so 'Data Used (High-Low)' never clips!) -->
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                         <FontIcon Glyph="&#xE8CB;" FontSize="12" Opacity="0.6" VerticalAlignment="Center"/>
-                        <TextBlock Text="Sort:" FontSize="12" Foreground="Gray" VerticalAlignment="Center"/>
                         <ComboBox ItemsSource="{x:Bind ViewModel.SortOptions}"
                                   SelectedItem="{x:Bind ViewModel.SelectedSort, Mode=TwoWay}"
-                                  Width="170" Height="32"/>
+                                  Width="195" Height="32"/>
                     </StackPanel>
 
-                    <Rectangle Width="1" Height="22" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Center"/>
-
-                    <!-- Search -->
-                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                        <FontIcon Glyph="&#xE721;" FontSize="12" Opacity="0.6" VerticalAlignment="Center"/>
-                        <AutoSuggestBox x:Name="SearchBox"
-                                        PlaceholderText="Search process name…"
-                                        Width="200" Height="32"
-                                        QueryIcon="Find"
-                                        TextChanged="OnSearchTextChanged_Auto"/>
-                    </StackPanel>
-
-                    <Rectangle Width="1" Height="22" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Center"/>
+                    <!-- Search (flexible width so placeholder fits cleanly) -->
+                    <AutoSuggestBox Grid.Column="2" x:Name="SearchBox"
+                                    PlaceholderText="Search app name, IP, port, country…"
+                                    MinWidth="200" Height="32"
+                                    HorizontalAlignment="Stretch"
+                                    QueryIcon="Find"
+                                    TextChanged="OnSearchTextChanged_Auto"/>
 
                     <!-- Protocol -->
-                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                        <FontIcon Glyph="&#xE839;" FontSize="12" Opacity="0.6" VerticalAlignment="Center"/>
-                        <TextBlock Text="Protocol:" FontSize="12" Foreground="Gray" VerticalAlignment="Center"/>
-                        <ComboBox ItemsSource="{x:Bind ViewModel.ProtocolFilters}"
-                                  SelectedItem="{x:Bind ViewModel.SelectedProtocol, Mode=TwoWay}"
-                                  Width="110" Height="32"/>
-                    </StackPanel>
-
-                    <Rectangle Width="1" Height="22" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Center"/>
+                    <ComboBox Grid.Column="3" ItemsSource="{x:Bind ViewModel.ProtocolFilters}"
+                              SelectedItem="{x:Bind ViewModel.SelectedProtocol, Mode=TwoWay}"
+                              Width="115" Height="32"/>
 
                     <!-- Clear Filters -->
-                    <Button Padding="6,4" VerticalAlignment="Center"
+                    <Button Grid.Column="4" Padding="8,4" Height="32" VerticalAlignment="Center"
                             Click="OnClearSearchClicked"
-                            ToolTipService.ToolTip="Clear filters">
+                            ToolTipService.ToolTip="Clear filters &amp; search">
                         <StackPanel Orientation="Horizontal" Spacing="4">
-                            <FontIcon Glyph="&#xE894;" FontSize="12"/>
+                            <FontIcon Glyph="&#xE894;" FontSize="11"/>
                             <TextBlock Text="Clear" FontSize="11"/>
                         </StackPanel>
                     </Button>
 
-                </StackPanel>
+                    <!-- Compact Bulk Controls right on the filter bar -->
+                    <StackPanel Grid.Column="5" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <Button Padding="7,4" Height="32" Click="OnBulkSelectAll" ToolTipService.ToolTip="Select / deselect all visible apps">
+                            <FontIcon Glyph="&#xE73A;" FontSize="12"/>
+                        </Button>
+                        <Button Padding="7,4" Height="32" Click="OnBulkBlock" ToolTipService.ToolTip="Block all checked apps">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <FontIcon Glyph="&#xF140;" FontSize="11" Foreground="#EF4444"/>
+                                <TextBlock Text="Block" FontSize="11"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Padding="7,4" Height="32" Click="OnBulkUnblock" ToolTipService.ToolTip="Unblock all checked apps">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <FontIcon Glyph="&#xE785;" FontSize="11" Foreground="#10B981"/>
+                                <TextBlock Text="Unblock" FontSize="11"/>
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </Grid>
 
-                <!-- ── UX#6: Quick-filter chip pills ── -->
+                <!-- ── Quick-filter chip pills (with Active, Internet, Local!) ── -->
                 <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,0,2">
                     <TextBlock Text="Quick:" FontSize="11" Foreground="Gray"
                                VerticalAlignment="Center" Margin="0,0,4,0"/>
-                    <Button x:Name="ChipAll"      Tag="All"              Content="All"
+                    <Button x:Name="ChipAll"        Tag="All"               Content="All"
                             Padding="10,3" FontSize="11" CornerRadius="12"
                             Click="OnChipFilter" ToolTipService.ToolTip="Show all processes"/>
-                    <Button x:Name="ChipBlocked"  Tag="Blocked Only"     Content="🔴 Blocked"
+                    <Button x:Name="ChipActive"     Tag="Active Speed"      Content="⚡ Active"
+                            Padding="10,3" FontSize="11" CornerRadius="12"
+                            Click="OnChipFilter" ToolTipService.ToolTip="Apps currently transferring data"/>
+                    <Button x:Name="ChipInternet"   Tag="Internet Only"     Content="🌐 Internet"
+                            Padding="10,3" FontSize="11" CornerRadius="12"
+                            Click="OnChipFilter" ToolTipService.ToolTip="Apps with public internet connections"/>
+                    <Button x:Name="ChipLocal"      Tag="Local Only"        Content="🏠 Local"
+                            Padding="10,3" FontSize="11" CornerRadius="12"
+                            Click="OnChipFilter" ToolTipService.ToolTip="Apps with only loopback/LAN connections"/>
+                    <Button x:Name="ChipBlocked"    Tag="Blocked Only"      Content="🔴 Blocked"
                             Padding="10,3" FontSize="11" CornerRadius="12"
                             Click="OnChipFilter" ToolTipService.ToolTip="Show only blocked apps"/>
-                    <Button x:Name="ChipPhantom"  Tag="Phantom (Offline)" Content="👻 Offline"
+                    <Button x:Name="ChipPhantom"    Tag="Phantom (Offline)" Content="👻 Offline"
                             Padding="10,3" FontSize="11" CornerRadius="12"
                             Click="OnChipFilter" ToolTipService.ToolTip="Show offline/phantom processes"/>
-                    <Button x:Name="ChipSystem"   Tag="Windows System"   Content="🪟 System"
+                    <Button x:Name="ChipSystem"     Tag="Windows System"    Content="🪟 System"
                             Padding="10,3" FontSize="11" CornerRadius="12"
                             Click="OnChipFilter" ToolTipService.ToolTip="Show Windows system processes"/>
-                    <Button x:Name="ChipThirdParty" Tag="Third-Party App" Content="📦 3rd-Party"
+                    <Button x:Name="ChipThirdParty" Tag="Third-Party App"   Content="📦 3rd-Party"
                             Padding="10,3" FontSize="11" CornerRadius="12"
                             Click="OnChipFilter" ToolTipService.ToolTip="Show third-party applications"/>
+                    <Button x:Name="ChipSuspicious" Tag="Suspicious"        Content="⚠ Suspicious"
+                            Padding="10,3" FontSize="11" CornerRadius="12"
+                            Click="OnChipFilter" ToolTipService.ToolTip="Show only suspicious processes"/>
                 </StackPanel>
 
             </StackPanel>
@@ -394,46 +467,46 @@
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
-            <!-- Column headers -->
-            <Grid Grid.Row="0" Margin="40,2,4,2" Padding="0,2" ColumnSpacing="6">
+            <!-- Column headers (aligned 1:1 with Expander.Header padding + chevron!) -->
+            <Grid Grid.Row="0" Margin="16,2,48,2" Padding="0,3" ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="26"/>
-                    <ColumnDefinition Width="170"/>
-                    <ColumnDefinition Width="80"/>
-                    <ColumnDefinition Width="90"/>
-                    <ColumnDefinition Width="100"/>
-                    <ColumnDefinition Width="100"/>
-                    <ColumnDefinition Width="70"/>
-                    <ColumnDefinition Width="62"/>
-                    <ColumnDefinition Width="55"/>
-                    <ColumnDefinition Width="80"/>
+                    <ColumnDefinition Width="*" MinWidth="240"/>
+                    <ColumnDefinition Width="96"/>
+                    <ColumnDefinition Width="96"/>
+                    <ColumnDefinition Width="96"/>
+                    <ColumnDefinition Width="96"/>
+                    <ColumnDefinition Width="74"/>
+                    <ColumnDefinition Width="64"/>
                     <ColumnDefinition Width="40"/>
-                    <ColumnDefinition Width="60"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="100"/>
+                    <ColumnDefinition Width="76"/>
+                    <ColumnDefinition Width="38"/>
+                    <ColumnDefinition Width="38"/>
+                    <ColumnDefinition Width="52"/>
+                    <ColumnDefinition Width="62"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0"  Text="☑"           FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="0"  Text="☑"             FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center"/>
                 <TextBlock Grid.Column="1"  Text="Application ↕" Tag="Name (A-Z)"
                            FontWeight="SemiBold" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" FontSize="11" VerticalAlignment="Center"
                            Tapped="OnSortHeaderTapped" ToolTipService.ToolTip="Click to sort by Name"/>
-                <TextBlock Grid.Column="2"  Text="Adapter"      FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="3"  Text="Type"         FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="4"  Text="↑ Upload ↕"  Tag="Upload Speed"
+                <TextBlock Grid.Column="2"  Text="Adapter"       FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="3"  Text="Type"          FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="4"  Text="↑ Upload ↕"    Tag="Upload Speed"
                            FontWeight="SemiBold" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" FontSize="11" VerticalAlignment="Center"
                            Tapped="OnSortHeaderTapped"/>
-                <TextBlock Grid.Column="5"  Text="↓ Download ↕" Tag="Download Speed"
+                <TextBlock Grid.Column="5"  Text="↓ Download ↕"  Tag="Download Speed"
                            FontWeight="SemiBold" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" FontSize="11" VerticalAlignment="Center"
                            Tapped="OnSortHeaderTapped"/>
-                <TextBlock Grid.Column="6"  Text="Data ↕"       Tag="Data Used (High-Low)"
+                <TextBlock Grid.Column="6"  Text="Data ↕"        Tag="Data Used (High-Low)"
                            FontWeight="SemiBold" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" FontSize="11" VerticalAlignment="Center"
                            Tapped="OnSortHeaderTapped"/>
-                <TextBlock Grid.Column="7"  Text="Graph"        FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="8"  Text="Widget"       FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="9"  Text="Blk In/Out"   FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="10" Text="Pin"          FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="11" Text="HTTP"         FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="12" Text="Block"        FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="13" Text="VT Score"     FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="7"  Text="Graph"         FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                <TextBlock Grid.Column="8"  Text="Wgt"           FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center" ToolTipService.ToolTip="Floating Widget"/>
+                <TextBlock Grid.Column="9"  Text="Blk In/Out"    FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                <TextBlock Grid.Column="10" Text="Pin"           FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                <TextBlock Grid.Column="11" Text="HTTP"          FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                <TextBlock Grid.Column="12" Text="Block"         FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                <TextBlock Grid.Column="13" Text="VT"            FontWeight="SemiBold" Foreground="Gray" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center" ToolTipService.ToolTip="VirusTotal Score"/>
             </Grid>
 
 
@@ -459,25 +532,24 @@
             </Grid>
 
             <!-- UX#2: Skeleton shimmer loader — shown while processes are loading -->
-            <Grid x:Name="SkeletonPanel" Grid.Row="1"
-                  Visibility="Collapsed" VerticalAlignment="Top">
+            <Grid x:Name="SkeletonPanel" Grid.Row="1" Visibility="Collapsed" VerticalAlignment="Top">
                 <Grid.Resources>
-                    <!-- Shimmer gradient: translucent → opaque white → translucent -->
-                    <LinearGradientBrush x:Key="ShimmerBrush" StartPoint="0,0.5" EndPoint="1,0.5">
-                        <GradientStop x:Name="ShimmerStop0" Color="#1AFFFFFF" Offset="0.0"/>
-                        <GradientStop x:Name="ShimmerStop1" Color="#55FFFFFF" Offset="0.4"/>
-                        <GradientStop x:Name="ShimmerStop2" Color="#1AFFFFFF" Offset="0.8"/>
-                    </LinearGradientBrush>
+                    <Storyboard x:Name="ShimmerAnim" RepeatBehavior="Forever">
+                        <DoubleAnimation
+                            Storyboard.TargetName="SkeletonContent"
+                            Storyboard.TargetProperty="Opacity"
+                            From="0.3" To="0.85" Duration="0:0:0.9"
+                            AutoReverse="True"/>
+                    </Storyboard>
                 </Grid.Resources>
-                <StackPanel Spacing="6" Margin="12,8">
-                    <!-- 7 placeholder rows -->
-                    <Border Height="38" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Opacity="0.6"/>
-                    <Border Height="38" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Opacity="0.55"/>
-                    <Border Height="38" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Opacity="0.5"/>
-                    <Border Height="38" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Opacity="0.45"/>
-                    <Border Height="38" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Opacity="0.4"/>
-                    <Border Height="38" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Opacity="0.35"/>
-                    <Border Height="38" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Opacity="0.3"/>
+                <StackPanel x:Name="SkeletonContent" Spacing="6" Margin="12,8">
+                    <Border Height="38" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+                    <Border Height="38" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+                    <Border Height="38" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+                    <Border Height="38" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+                    <Border Height="38" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+                    <Border Height="38" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+                    <Border Height="38" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
                 </StackPanel>
             </Grid>
 
@@ -488,9 +560,14 @@
                       ScrollViewer.BringIntoViewOnFocusChange="False"
                       ScrollViewer.IsScrollInertiaEnabled="True">
 
-                <!-- Disable default slide/fade animations on Insert/Move/Remove.
-                     Without this, every collection update plays a transition which
-                     causes visible flicker when items reorder every 1.5 seconds. -->
+                <ListView.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <ItemsStackPanel ItemsUpdatingScrollMode="KeepScrollOffset"/>
+                    </ItemsPanelTemplate>
+                </ListView.ItemsPanel>
+
+                <!-- Disable default slide/fade animations on Insert/Move/Remove so existing
+                     Expander rows stay completely steady when another row updates or moves. -->
                 <ListView.ItemContainerTransitions>
                     <TransitionCollection/>
                 </ListView.ItemContainerTransitions>
@@ -500,6 +577,13 @@
                         <Setter Property="Padding" Value="0,1"/>
                         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                         <Setter Property="IsTabStop" Value="False"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ListViewItem">
+                                    <ContentPresenter HorizontalAlignment="Stretch"/>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
                     </Style>
                 </ListView.ItemContainerStyle>
 
@@ -507,22 +591,22 @@
                     <DataTemplate>
                         <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                             <Expander.Header>
-                                <Grid HorizontalAlignment="Stretch" ColumnSpacing="6" Margin="0,2">
+                                <Grid HorizontalAlignment="Stretch" ColumnSpacing="8" Margin="0,2">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="26"/>
-                                        <ColumnDefinition Width="170"/>
-                                        <ColumnDefinition Width="80"/>
-                                        <ColumnDefinition Width="90"/>
-                                        <ColumnDefinition Width="100"/>
-                                        <ColumnDefinition Width="100"/>
-                                        <ColumnDefinition Width="70"/>
-                                        <ColumnDefinition Width="62"/>
-                                        <ColumnDefinition Width="55"/>
-                                        <ColumnDefinition Width="80"/>
+                                        <ColumnDefinition Width="*" MinWidth="240"/>
+                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="74"/>
+                                        <ColumnDefinition Width="64"/>
                                         <ColumnDefinition Width="40"/>
-                                        <ColumnDefinition Width="60"/>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="100"/>
+                                        <ColumnDefinition Width="76"/>
+                                        <ColumnDefinition Width="38"/>
+                                        <ColumnDefinition Width="38"/>
+                                        <ColumnDefinition Width="52"/>
+                                        <ColumnDefinition Width="62"/>
                                     </Grid.ColumnDefinitions>
 
 
@@ -541,73 +625,91 @@
                                         <FontIcon Glyph="&#xE73E;" FontSize="11"/>
                                     </ToggleButton>
 
-                                    <!-- App name + badges -->
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                        <Grid Width="20" Height="20" VerticalAlignment="Center"
+                                    <!-- App name + clean non-clipping badges -->
+                                    <Grid Grid.Column="1" ColumnSpacing="8" VerticalAlignment="Center">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="22"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Grid Grid.Column="0" Width="22" Height="22" VerticalAlignment="Center"
                                               ToolTipService.ToolTip="{Binding ProcessPath}">
                                             <FontIcon Glyph="{Binding AppIconGlyph}" FontSize="16" Foreground="Gray" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                            <Image Source="{Binding AppIcon}" Width="20" Height="20" Stretch="Uniform" VerticalAlignment="Center"/>
+                                            <Image Source="{Binding AppIcon}" Width="22" Height="22" Stretch="Uniform" VerticalAlignment="Center"/>
                                         </Grid>
-                                        <StackPanel VerticalAlignment="Center">
-                                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                                <TextBlock Text="{Binding ProcessName}" FontWeight="SemiBold"
-                                                           TextTrimming="CharacterEllipsis" MaxWidth="100"/>
-                                                <!-- Connection count badge -->
-                                                <Border CornerRadius="8" Padding="5,1"
+                                        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                            <!-- Line 1: App Name + socket pill + status badges -->
+                                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="12.5"
+                                                           TextTrimming="CharacterEllipsis" MaxWidth="200"
+                                                           ToolTipService.ToolTip="{Binding ProcessPath}"/>
+                                                <Border CornerRadius="8" Padding="5,0" Height="16"
                                                         Background="{ThemeResource AccentFillColorDefaultBrush}"
                                                         VerticalAlignment="Center"
                                                         ToolTipService.ToolTip="{Binding ConnectionStatsText}">
-                                                    <TextBlock Text="{Binding ConnectionCount}" FontSize="9"
-                                                               Foreground="White" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="{Binding ConnectionCount}" FontSize="9.5"
+                                                               Foreground="White" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                </Border>
+                                                <TextBlock Text="⚠" FontSize="11" VerticalAlignment="Center"
+                                                           Foreground="#FBBC05" ToolTipService.ToolTip="Suspicious process — click VT or right-click for details"
+                                                           Visibility="{Binding IsSuspicious, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                                                <Border Visibility="{Binding IsPhantom, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                        Background="{ThemeResource SystemFillColorCriticalBrush}" CornerRadius="3" Padding="4,0" Height="15" VerticalAlignment="Center">
+                                                    <TextBlock Text="OFFLINE" FontSize="8.5" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
+                                                </Border>
+                                                <Border Visibility="{Binding IsNewlyDiscovered, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                        Background="#107C10" CornerRadius="3" Padding="4,0" Height="15" VerticalAlignment="Center">
+                                                    <TextBlock Text="NEW" FontSize="8.5" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
+                                                </Border>
+                                                <Button Padding="0" BorderThickness="0" Background="Transparent" MinWidth="0" MinHeight="0"
+                                                        Click="OnDataLimitBadgeClicked"
+                                                        ToolTipService.ToolTip="Data limit reached — click to change limit in Settings"
+                                                        Visibility="{Binding IsDataLimitExceeded, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                    <Border Background="#8B0000" CornerRadius="3" Padding="4,0" Height="15">
+                                                        <TextBlock Text="LIMIT" FontSize="8.5" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
+                                                    </Border>
+                                                </Button>
+                                                <Border Visibility="{Binding IsTrusted, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                        Background="#107C10" CornerRadius="3" Padding="4,0" Height="15" VerticalAlignment="Center"
+                                                        ToolTipService.ToolTip="Trusted — skips suspicious warnings">
+                                                    <TextBlock Text="TRUST" FontSize="8.5" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
                                                 </Border>
                                             </StackPanel>
-                                            <TextBlock Text="{Binding ConnectionStatsText}" FontSize="10" Foreground="Gray"/>
+                                            <!-- Line 2: Socket stats + high data usage pill -->
+                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding ConnectionStatsText}" FontSize="10.5" Foreground="#9CA3AF"/>
+                                                <Border Visibility="{Binding DataUsageTier, Converter={StaticResource DataUsageTierToVisibilityConverter}}"
+                                                        Background="{Binding DataUsageTier, Converter={StaticResource DataUsageTierToBrushConverter}}"
+                                                        CornerRadius="3" Padding="4,0" Height="14" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding TotalDataUsed, Converter={StaticResource SizeConverter}}"
+                                                               FontSize="8.5" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
+                                                </Border>
+                                            </StackPanel>
                                         </StackPanel>
-                                        <TextBlock Text="⚠" FontSize="10" VerticalAlignment="Center"
-                                                   Foreground="#FBBC05" ToolTipService.ToolTip="Suspicious process"
-                                                   Visibility="{Binding IsSuspicious, Converter={StaticResource BoolToVisibilityConverter}}"/>
-                                        <Border Visibility="{Binding IsPhantom, Converter={StaticResource BoolToVisibilityConverter}}"
-                                                Background="#CC3300" CornerRadius="3" Padding="3,0">
-                                            <TextBlock Text="OFFLINE" FontSize="8" Foreground="White" FontWeight="Bold"/>
-                                        </Border>
-                                        <!-- NEW badge -->
-                                        <Border Visibility="{Binding IsNewlyDiscovered, Converter={StaticResource BoolToVisibilityConverter}}"
-                                                Background="#107C10" CornerRadius="3" Padding="3,0">
-                                            <TextBlock Text="NEW" FontSize="8" Foreground="White" FontWeight="Bold"/>
-                                        </Border>
-                                        <Border Visibility="{Binding IsDataLimitExceeded, Converter={StaticResource BoolToVisibilityConverter}}"
-                                                Background="#8B0000" CornerRadius="3" Padding="3,0">
-                                            <TextBlock Text="LIMIT" FontSize="8" Foreground="White" FontWeight="Bold"/>
-                                        </Border>
-                                        <Border Visibility="{Binding DataUsageTier, Converter={StaticResource DataUsageTierToVisibilityConverter}}"
-                                                Background="{Binding DataUsageTier, Converter={StaticResource DataUsageTierToBrushConverter}}"
-                                                CornerRadius="3" Padding="3,0">
-                                            <TextBlock Text="{Binding TotalDataUsed, Converter={StaticResource SizeConverter}}"
-                                                       FontSize="8" Foreground="White" FontWeight="Bold"/>
-                                        </Border>
-                                    </StackPanel>
+                                    </Grid>
 
                                     <!-- Adapter name -->
                                     <TextBlock Grid.Column="2" Text="{Binding AdapterName}"
                                                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                                               FontSize="10" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                               FontSize="10.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                               ToolTipService.ToolTip="{Binding AdapterName}"/>
 
-                                    <TextBlock Grid.Column="3" Text="{Binding AppType}" Foreground="Gray" FontSize="11"
+                                    <TextBlock Grid.Column="3" Text="{Binding AppType}" Foreground="#9CA3AF" FontSize="11"
                                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
 
-                                    <!-- Upload speed + mini bar -->
+                                    <!-- Upload speed + mini bar (Consolas tabular numbers) -->
                                     <Grid Grid.Column="4" VerticalAlignment="Center">
                                         <Grid.RowDefinitions>
                                             <RowDefinition Height="Auto"/>
                                             <RowDefinition Height="3"/>
                                         </Grid.RowDefinitions>
                                         <TextBlock Grid.Row="0" Text="{Binding UploadSpeed, Converter={StaticResource SpeedConverter}}"
-                                                   Foreground="{Binding UploadSpeed, Converter={StaticResource SpeedTierToBrushConverter}}" FontSize="12"/>
+                                                   Foreground="{Binding UploadTier, Converter={StaticResource SpeedTierToBrushConverter}}"
+                                                   FontFamily="Consolas" FontSize="11.5"/>
                                         <Border Grid.Row="1" CornerRadius="2" HorizontalAlignment="Left"
-                                                Width="{Binding UploadSpeedRatio, Converter={StaticResource RatioToWidthConverter}, ConverterParameter=90}"
+                                                Width="{Binding UploadSpeedRatio, Converter={StaticResource RatioToWidthConverter}, ConverterParameter=86}"
                                                 Height="3"
-                                                Background="{Binding UploadSpeed, Converter={StaticResource SpeedTierToBrushConverter}}"
-                                                Opacity="0.7"/>
+                                                Background="{Binding UploadTier, Converter={StaticResource SpeedTierToBrushConverter}}"
+                                                Opacity="0.8"/>
                                     </Grid>
 
                                     <!-- Download speed + mini bar -->
@@ -617,68 +719,75 @@
                                             <RowDefinition Height="3"/>
                                         </Grid.RowDefinitions>
                                         <TextBlock Grid.Row="0" Text="{Binding DownloadSpeed, Converter={StaticResource SpeedConverter}}"
-                                                   Foreground="{Binding DownloadSpeed, Converter={StaticResource SpeedTierToBrushConverter}, ConverterParameter=download}" FontSize="12"/>
+                                                   Foreground="{Binding DownloadTier, Converter={StaticResource SpeedTierToBrushConverter}, ConverterParameter=download}"
+                                                   FontFamily="Consolas" FontSize="11.5"/>
                                         <Border Grid.Row="1" CornerRadius="2" HorizontalAlignment="Left"
-                                                Width="{Binding DownloadSpeedRatio, Converter={StaticResource RatioToWidthConverter}, ConverterParameter=90}"
+                                                Width="{Binding DownloadSpeedRatio, Converter={StaticResource RatioToWidthConverter}, ConverterParameter=86}"
                                                 Height="3"
-                                                Background="{Binding DownloadSpeed, Converter={StaticResource SpeedTierToBrushConverter}, ConverterParameter=download}"
-                                                Opacity="0.7"/>
+                                                Background="{Binding DownloadTier, Converter={StaticResource SpeedTierToBrushConverter}, ConverterParameter=download}"
+                                                Opacity="0.8"/>
                                     </Grid>
 
                                     <TextBlock Grid.Column="6" Text="{Binding TotalDataUsed, Converter={StaticResource SizeConverter}}"
-                                               Foreground="Gray" FontSize="12" VerticalAlignment="Center"/>
+                                               Foreground="#CBD5E1" FontFamily="Consolas" FontSize="11.5" VerticalAlignment="Center"/>
 
                                     <!-- Sparkline chart -->
                                     <controls:SparklineControl Grid.Column="7"
                                         SpeedSamples="{Binding SpeedHistory}"
-                                        VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                                        VerticalAlignment="Center" HorizontalAlignment="Center"
+                                        Tapped="OnSparklineTapped"
+                                        ToolTipService.ToolTip="Click to view full bandwidth chart"
+                                        IsHitTestVisible="True"/>
 
                                     <!-- Widget toggle -->
                                     <ToggleButton Grid.Column="8" IsChecked="{Binding ShowFloatingWidget, Mode=TwoWay}"
-                                                  Click="OnAppWidgetClicked" VerticalAlignment="Center" Padding="4,3"
+                                                  Click="OnAppWidgetClicked" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="5,3" MinWidth="0"
                                                   ToolTipService.ToolTip="Per-app speed widget">
                                         <FontIcon Glyph="&#xE8B7;" FontSize="13"/>
                                     </ToggleButton>
 
                                     <!-- Block In + Block Out buttons -->
-                                    <StackPanel Grid.Column="9" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                                    <StackPanel Grid.Column="9" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" HorizontalAlignment="Center">
                                         <ToggleButton IsChecked="{Binding BlockInbound, Mode=TwoWay}"
-                                                      Click="OnBlockInboundToggled" Padding="4,3"
+                                                      Click="OnBlockInboundToggled" Padding="5,3" MinWidth="0"
                                                       ToolTipService.ToolTip="Block Inbound (→ App)">
-                                            <TextBlock Text="In" FontSize="11" FontWeight="SemiBold"/>
+                                            <TextBlock Text="In" FontSize="10.5" FontWeight="SemiBold"/>
                                         </ToggleButton>
                                         <ToggleButton IsChecked="{Binding BlockOutbound, Mode=TwoWay}"
-                                                      Click="OnBlockOutboundToggled" Padding="4,3"
+                                                      Click="OnBlockOutboundToggled" Padding="5,3" MinWidth="0"
                                                       ToolTipService.ToolTip="Block Outbound (App →)">
-                                            <TextBlock Text="Out" FontSize="11" FontWeight="SemiBold"/>
+                                            <TextBlock Text="Out" FontSize="10.5" FontWeight="SemiBold"/>
                                         </ToggleButton>
                                     </StackPanel>
 
                                     <!-- Pin -->
                                     <ToggleButton Grid.Column="10" IsChecked="{Binding IsPinned, Mode=TwoWay}"
-                                                  Click="OnPinToggled" VerticalAlignment="Center" Padding="4,3"
+                                                  Click="OnPinToggled" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="5,3" MinWidth="0"
                                                   ToolTipService.ToolTip="Pin to top">
-                                        <FontIcon Glyph="&#xE718;" FontSize="13"/>
+                                        <FontIcon Glyph="&#xE718;" FontSize="12"/>
                                     </ToggleButton>
 
-                                    <!-- HTTP Capture -->
+                                    <!-- HTTP Capture (distinct globe icon!) -->
                                     <ToggleButton Grid.Column="11" IsChecked="{Binding IsHttpCaptureEnabled, Mode=TwoWay}"
-                                                  Click="OnHttpCaptureToggled" VerticalAlignment="Center" Padding="4,3"
-                                                  ToolTipService.ToolTip="HTTP Capture">
-                                        <FontIcon Glyph="&#xE72C;" FontSize="13"/>
+                                                  Click="OnHttpCaptureToggled" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="5,3" MinWidth="0"
+                                                  ToolTipService.ToolTip="Toggle HTTP/HTTPS capture for this app">
+                                        <FontIcon Glyph="&#xE774;" FontSize="12"/>
                                     </ToggleButton>
 
-                                    <!-- Block All toggle switch -->
-                                    <ToggleSwitch Grid.Column="12" OffContent="" OnContent=""
+                                    <!-- Block All toggle switch (compact, centered!) -->
+                                    <ToggleSwitch Grid.Column="12" OffContent="" OnContent="" MinWidth="40"
+                                                  HorizontalAlignment="Center"
                                                   IsOn="{Binding IsBlocked, Mode=TwoWay}"
+                                                  IsEnabled="{Binding IsSystemCritical, Converter={StaticResource InverseBoolConverter}}"
+                                                  ToolTipService.ToolTip="{Binding IsSystemCritical, Converter={StaticResource CriticalTooltipConverter}}"
                                                   Toggled="OnBlockToggled" VerticalAlignment="Center"/>
 
                                     <!-- VirusTotal badge button -->
                                     <Button Grid.Column="13" Click="OnCheckVirusTotal"
-                                            VerticalAlignment="Center" HorizontalAlignment="Left"
-                                            Padding="4,2" CornerRadius="3" MinWidth="0"
+                                            VerticalAlignment="Center" HorizontalAlignment="Center"
+                                            Padding="6,3" CornerRadius="4" MinWidth="44"
                                             ToolTipService.ToolTip="{Binding VtTooltip}">
-                                        <TextBlock Text="{Binding VtBadgeText}" FontSize="9" FontWeight="SemiBold"
+                                        <TextBlock Text="{Binding VtBadgeText}" FontSize="10" FontWeight="SemiBold"
                                                    Foreground="{Binding VtStatus, Converter={StaticResource VtStatusToForegroundConverter}}"/>
                                     </Button>
                                 </Grid>
@@ -710,6 +819,9 @@
                                     <MenuFlyoutItem Text="Copy Path" Click="OnCtxCopyPath">
                                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;"/></MenuFlyoutItem.Icon>
                                     </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="Copy All Connections" Click="OnCtxCopyAllConnections">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;"/></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
                                     <MenuFlyoutSeparator/>
                                     <MenuFlyoutItem Text="Block All" Click="OnCtxBlock">
                                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xF140;"/></MenuFlyoutItem.Icon>
@@ -725,6 +837,9 @@
                                     </MenuFlyoutSubItem>
                                     <MenuFlyoutItem Text="Unblock" Click="OnCtxUnblock">
                                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE785;"/></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="Trust App (skip warnings)" Click="OnCtxTrust">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE735;"/></MenuFlyoutItem.Icon>
                                     </MenuFlyoutItem>
                                     <MenuFlyoutSeparator/>
                                     <MenuFlyoutItem Text="Block Domain in Hosts" Click="OnCtxBlockInHosts">
@@ -757,146 +872,212 @@
                                     <!-- Connection headers -->
                                     <Grid Margin="0,0,0,2" ColumnSpacing="6">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="50"/>
+                                            <ColumnDefinition Width="46"/>
                                             <ColumnDefinition Width="30"/>
-                                            <ColumnDefinition Width="160"/>
-                                            <ColumnDefinition Width="160"/>
-                                            <ColumnDefinition Width="80"/>
+                                            <ColumnDefinition Width="64"/>
+                                            <ColumnDefinition Width="130"/>
+                                            <ColumnDefinition Width="130"/>
+                                            <ColumnDefinition Width="72"/>
+                                            <ColumnDefinition Width="140"/>
                                             <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="70"/>
-                                            <ColumnDefinition Width="76"/>
-                                            <ColumnDefinition Width="32"/>
-                                            <ColumnDefinition Width="32"/>
+                                            <ColumnDefinition Width="60"/>
+                                            <ColumnDefinition Width="54"/>
+                                            <ColumnDefinition Width="72"/>
+                                            <ColumnDefinition Width="30"/>
+                                            <ColumnDefinition Width="30"/>
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="Proto"      FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="1" Text="Dir"      FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="2" Text="Local"    FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="3" Text="Remote"   FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="4" Text="State"    FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="5" Text="Speed"    FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="6" Text="Data"     FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="7" Text="Blk In/Out" FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="8" Text="Blk"      FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="9" Text="📌"       FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Proto"       FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="1"  Text="Dir"     FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="2"  Text="Scope"   FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="3"  Text="↑ Upload" FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="4"  Text="↓ Download" FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="5"  Text="State"   FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="6"  Text="Local"   FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="7"  Text="Remote"  FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="8"  Text="Data"    FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="9"  Text="Active"  FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="10" Text="Blk In/Out" FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="11" Text="Blk"     FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="12" Text="📌"      FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
                                     </Grid>
 
-                                    <ListView ItemsSource="{Binding Connections}" SelectionMode="None" MaxHeight="320">
+
+                                    <ListView ItemsSource="{Binding Connections}" SelectionMode="None" MaxHeight="360">
                                         <ListView.ItemContainerStyle>
                                             <Style TargetType="ListViewItem">
-                                                <Setter Property="Padding" Value="0,1"/>
+                                                <Setter Property="Padding" Value="0,2"/>
                                                 <Setter Property="MinHeight" Value="0"/>
                                                 <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                                <!-- Kill entrance/reorder animations — the #1 cause of flicker on Move() -->
+                                                <Setter Property="Template">
+                                                    <Setter.Value>
+                                                        <ControlTemplate TargetType="ListViewItem">
+                                                            <ContentPresenter HorizontalAlignment="Stretch"/>
+                                                        </ControlTemplate>
+                                                    </Setter.Value>
+                                                </Setter>
                                             </Style>
                                         </ListView.ItemContainerStyle>
+                                        <!-- Disable list-level transitions too -->
+                                        <ListView.ItemContainerTransitions>
+                                            <TransitionCollection/>
+                                        </ListView.ItemContainerTransitions>
                                         <ListView.ItemTemplate>
                                             <DataTemplate>
-                                                <Grid ColumnSpacing="6" Margin="0,1">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="50"/>
-                                                        <ColumnDefinition Width="30"/>
-                                                        <ColumnDefinition Width="160"/>
-                                                        <ColumnDefinition Width="160"/>
-                                                        <ColumnDefinition Width="80"/>
-                                                        <ColumnDefinition Width="*"/>
-                                                        <ColumnDefinition Width="70"/>
-                                                        <ColumnDefinition Width="76"/>
-                                                        <ColumnDefinition Width="32"/>
-                                                        <ColumnDefinition Width="32"/>
-                                                    </Grid.ColumnDefinitions>
+                                                <!--
+                                                    Outer border dims the whole row when inactive.
+                                                    Opacity is data-bound; no code-behind animation needed.
+                                                -->
+                                                <Border Opacity="{Binding IsActive, Converter={StaticResource BoolToOpacityConverter}}"
+                                                        Padding="0,2,0,2"
+                                                        CornerRadius="4">
+                                                    <Grid ColumnSpacing="6">
+                                                        <Grid.ColumnDefinitions>
+                                                            <!-- Proto  Dir  Scope  Speed(up+dn)  State  Local  Remote  Data  LastActive  BlkIn/Out  Blk  Pin -->
+                                                            <ColumnDefinition Width="46"/>  <!-- Protocol badge -->
+                                                            <ColumnDefinition Width="30"/>  <!-- Dir badge -->
+                                                            <ColumnDefinition Width="64"/>  <!-- Scope badge -->
+                                                            <ColumnDefinition Width="130"/> <!-- ↑ speed -->
+                                                            <ColumnDefinition Width="130"/> <!-- ↓ speed -->
+                                                            <ColumnDefinition Width="72"/>  <!-- State -->
+                                                            <ColumnDefinition Width="140"/> <!-- Local addr -->
+                                                            <ColumnDefinition Width="*"/>   <!-- Remote addr -->
+                                                            <ColumnDefinition Width="60"/>  <!-- Data used -->
+                                                            <ColumnDefinition Width="54"/>  <!-- Last active -->
+                                                            <ColumnDefinition Width="72"/>  <!-- Blk In/Out -->
+                                                            <ColumnDefinition Width="30"/>  <!-- Blk -->
+                                                            <ColumnDefinition Width="30"/>  <!-- Pin -->
+                                                        </Grid.ColumnDefinitions>
 
-                                                    <!-- Protocol badge -->
-                                                    <Border CornerRadius="4" Padding="4,1" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                                        <Border.Background>
-                                                            <SolidColorBrush Color="{ThemeResource SystemAccentColor}" Opacity="0.15"/>
-                                                        </Border.Background>
-                                                        <TextBlock Text="{Binding Protocol}" FontSize="10" FontWeight="SemiBold"/>
-                                                    </Border>
+                                                        <!-- Protocol badge -->
+                                                        <Border CornerRadius="4" Padding="4,1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                                            <Border.Background>
+                                                                <SolidColorBrush Color="{ThemeResource SystemAccentColor}" Opacity="0.15"/>
+                                                            </Border.Background>
+                                                            <TextBlock Text="{Binding Protocol}" FontSize="10" FontWeight="SemiBold"/>
+                                                        </Border>
 
-                                                    <!-- Direction badge -->
-                                                    <Border Grid.Column="1" CornerRadius="4" Padding="3,1" VerticalAlignment="Center" HorizontalAlignment="Center"
-                                                            Background="{Binding IsInbound, Converter={StaticResource BoolToBrushConverter}}">
-                                                        <TextBlock Text="{Binding DirectionText}" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
-                                                    </Border>
+                                                        <!-- Direction badge -->
+                                                        <Border Grid.Column="1" CornerRadius="4" Padding="3,1"
+                                                                VerticalAlignment="Center" HorizontalAlignment="Center"
+                                                                Background="{Binding IsInbound, Converter={StaticResource BoolToBrushConverter}}">
+                                                            <TextBlock Text="{Binding DirectionText}" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                                                        </Border>
 
-                                                    <TextBlock Grid.Column="2" Text="{Binding LocalAddressPort}"  FontSize="11" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                                               Opacity="{Binding IsActive, Converter={StaticResource BoolToOpacityConverter}}"/>
-                                                    <TextBlock Grid.Column="3" Text="{Binding RemoteAddressPort}" FontSize="11" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                                               Opacity="{Binding IsActive, Converter={StaticResource BoolToOpacityConverter}}">
-                                                        <TextBlock.ContextFlyout>
+                                                        <!-- Scope badge: LOCAL / INTERNET / hidden -->
+                                                        <Border Grid.Column="2" CornerRadius="4" Padding="4,1"
+                                                                HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                                Background="{Binding ScopeBrush}"
+                                                                Visibility="{Binding ScopeLabel, Converter={StaticResource StringToVisibilityConverter}}"
+                                                                ToolTipService.ToolTip="{Binding ScopeLabel}">
+                                                            <TextBlock Text="{Binding ScopeLabel}" FontSize="9" FontWeight="Bold" Foreground="White"/>
+                                                        </Border>
+
+                                                        <!-- Upload speed (prominent, coloured) -->
+                                                        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                                                            <TextBlock Text="↑" FontSize="11" FontWeight="SemiBold"
+                                                                       Foreground="{Binding UploadSpeed, Converter={StaticResource SpeedTierToBrushConverter}}"/>
+                                                            <TextBlock FontSize="11" FontWeight="SemiBold"
+                                                                       Text="{Binding UploadSpeed, Converter={StaticResource SpeedConverter}}"
+                                                                       Foreground="{Binding UploadSpeed, Converter={StaticResource SpeedTierToBrushConverter}}"
+                                                                       ToolTipService.ToolTip="{Binding UploadSpeed, Converter={StaticResource SpeedConverter}}"/>
+                                                        </StackPanel>
+
+                                                        <!-- Download speed (prominent, coloured) -->
+                                                        <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                                                            <TextBlock Text="↓" FontSize="11" FontWeight="SemiBold"
+                                                                       Foreground="{Binding DownloadSpeed, Converter={StaticResource SpeedTierToBrushConverter}, ConverterParameter=download}"/>
+                                                            <TextBlock FontSize="11" FontWeight="SemiBold"
+                                                                       Text="{Binding DownloadSpeed, Converter={StaticResource SpeedConverter}}"
+                                                                       Foreground="{Binding DownloadSpeed, Converter={StaticResource SpeedTierToBrushConverter}, ConverterParameter=download}"
+                                                                       ToolTipService.ToolTip="{Binding DownloadSpeed, Converter={StaticResource SpeedConverter}}"/>
+                                                        </StackPanel>
+
+                                                        <!-- State badge -->
+                                                        <Border Grid.Column="5" CornerRadius="4" Padding="4,1"
+                                                                HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                                Background="{Binding NormalizedState, Converter={StaticResource StateToColorConverter}}"
+                                                                ToolTipService.ToolTip="{Binding NormalizedState, Converter={StaticResource StateToDescriptionConverter}}">
+                                                            <TextBlock Text="{Binding NormalizedState}"
+                                                                       FontSize="10" Foreground="White" FontWeight="SemiBold"/>
+                                                        </Border>
+
+                                                        <!-- Local address:port -->
+                                                        <TextBlock Grid.Column="6" Text="{Binding LocalAddressPort}"
+                                                                   FontSize="11" VerticalAlignment="Center"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   ToolTipService.ToolTip="{Binding LocalAddressPort}"/>
+
+                                                        <!-- Remote address:port (right-click to copy) -->
+                                                        <TextBlock Grid.Column="7" Text="{Binding RemoteAddressPort}"
+                                                                   FontSize="11" VerticalAlignment="Center"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   ToolTipService.ToolTip="{Binding RemoteAddressPort}">
+                                                            <TextBlock.ContextFlyout>
+                                                                <MenuFlyout>
+                                                                    <MenuFlyoutItem Text="Copy Remote Address" Click="OnCopyConnectionAddress">
+                                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;"/></MenuFlyoutItem.Icon>
+                                                                    </MenuFlyoutItem>
+                                                                </MenuFlyout>
+                                                            </TextBlock.ContextFlyout>
+                                                        </TextBlock>
+
+                                                        <!-- Data used -->
+                                                        <TextBlock Grid.Column="8"
+                                                                   Text="{Binding TotalDataUsed, Converter={StaticResource SizeConverter}}"
+                                                                   Foreground="Gray" FontSize="10" VerticalAlignment="Center"
+                                                                   ToolTipService.ToolTip="Total data transferred on this connection"/>
+
+                                                        <!-- Last active time -->
+                                                        <TextBlock Grid.Column="9" Text="{Binding LastActiveText}"
+                                                                   Foreground="Gray" FontSize="10" VerticalAlignment="Center"
+                                                                   ToolTipService.ToolTip="Last time this connection had traffic"/>
+
+                                                        <!-- Per-connection Block In / Out -->
+                                                        <StackPanel Grid.Column="10" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                                                            <ToggleButton IsChecked="{Binding BlockInbound, Mode=TwoWay}"
+                                                                          Click="OnConnectionInboundBlockToggled" Padding="3,2"
+                                                                          ToolTipService.ToolTip="Block inbound for this connection">
+                                                                <TextBlock Text="In" FontSize="10"/>
+                                                            </ToggleButton>
+                                                            <ToggleButton IsChecked="{Binding BlockOutbound, Mode=TwoWay}"
+                                                                          Click="OnConnectionOutboundBlockToggled" Padding="3,2"
+                                                                          ToolTipService.ToolTip="Block outbound for this connection">
+                                                                <TextBlock Text="Out" FontSize="10"/>
+                                                            </ToggleButton>
+                                                        </StackPanel>
+
+                                                        <!-- Block all (this connection) -->
+                                                        <ToggleButton Grid.Column="11" IsChecked="{Binding IsBlocked, Mode=TwoWay}"
+                                                                      Click="OnConnectionBlockToggled" VerticalAlignment="Center" Padding="4,2"
+                                                                      ToolTipService.ToolTip="Block all traffic for this connection">
+                                                            <FontIcon Glyph="&#xF140;" FontSize="11"/>
+                                                        </ToggleButton>
+
+                                                        <!-- Pin this connection -->
+                                                        <ToggleButton Grid.Column="12" IsChecked="{Binding IsPinned, Mode=TwoWay}"
+                                                                      Click="OnConnectionPinToggled" VerticalAlignment="Center" Padding="4,2"
+                                                                      ToolTipService.ToolTip="Pin connection to top">
+                                                            <FontIcon Glyph="&#xE718;" FontSize="11"/>
+                                                        </ToggleButton>
+
+                                                        <!-- Right-click context on connection row -->
+                                                        <Grid.ContextFlyout>
                                                             <MenuFlyout>
                                                                 <MenuFlyoutItem Text="Copy Remote Address" Click="OnCopyConnectionAddress">
                                                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;"/></MenuFlyoutItem.Icon>
                                                                 </MenuFlyoutItem>
+                                                                <MenuFlyoutItem Text="Block Domain in Hosts" Click="OnConnectionBlockInHosts">
+                                                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE71B;"/></MenuFlyoutItem.Icon>
+                                                                </MenuFlyoutItem>
                                                             </MenuFlyout>
-                                                        </TextBlock.ContextFlyout>
-                                                    </TextBlock>
-
-                                                    <!-- State badge -->
-                                                    <Border Grid.Column="4" CornerRadius="4" Padding="4,1" HorizontalAlignment="Left" VerticalAlignment="Center"
-                                                            Background="{Binding NormalizedState, Converter={StaticResource StateToColorConverter}}"
-                                                            ToolTipService.ToolTip="{Binding NormalizedState, Converter={StaticResource StateToDescriptionConverter}}">
-                                                        <TextBlock Text="{Binding NormalizedState}"
-                                                                   FontSize="10" Foreground="White" FontWeight="SemiBold"/>
-                                                    </Border>
-
-                                                    <!-- Speed -->
-                                                    <StackPanel Grid.Column="5" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
-                                                                Opacity="{Binding IsActive, Converter={StaticResource BoolToOpacityConverter}}">
-                                                        <TextBlock Foreground="#0078D4" FontSize="11">
-                                                            <Run Text="↑"/><Run Text=" "/><Run Text="{Binding UploadSpeed, Converter={StaticResource SpeedConverter}}"/>
-                                                        </TextBlock>
-                                                        <TextBlock Foreground="#107C10" FontSize="11">
-                                                            <Run Text="↓"/><Run Text=" "/><Run Text="{Binding DownloadSpeed, Converter={StaticResource SpeedConverter}}"/>
-                                                        </TextBlock>
-                                                    </StackPanel>
-
-                                                    <!-- Data used -->
-                                                    <TextBlock Grid.Column="6" Text="{Binding TotalDataUsed, Converter={StaticResource SizeConverter}}"
-                                                               Foreground="Gray" FontSize="11" VerticalAlignment="Center"/>
-
-                                                    <!-- Per-connection Block In / Out -->
-                                                    <StackPanel Grid.Column="7" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                                                        <ToggleButton IsChecked="{Binding BlockInbound, Mode=TwoWay}"
-                                                                      Click="OnConnectionInboundBlockToggled" Padding="3,2"
-                                                                      ToolTipService.ToolTip="Block inbound for this connection">
-                                                            <TextBlock Text="In" FontSize="10"/>
-                                                        </ToggleButton>
-                                                        <ToggleButton IsChecked="{Binding BlockOutbound, Mode=TwoWay}"
-                                                                      Click="OnConnectionOutboundBlockToggled" Padding="3,2"
-                                                                      ToolTipService.ToolTip="Block outbound for this connection">
-                                                            <TextBlock Text="Out" FontSize="10"/>
-                                                        </ToggleButton>
-                                                    </StackPanel>
-
-                                                    <!-- Block all (this connection) -->
-                                                    <ToggleButton Grid.Column="8" IsChecked="{Binding IsBlocked, Mode=TwoWay}"
-                                                                  Click="OnConnectionBlockToggled" VerticalAlignment="Center" Padding="4,2"
-                                                                  ToolTipService.ToolTip="Block all traffic for this connection">
-                                                        <FontIcon Glyph="&#xF140;" FontSize="11"/>
-                                                    </ToggleButton>
-
-                                                    <!-- Pin this connection -->
-                                                    <ToggleButton Grid.Column="9" IsChecked="{Binding IsPinned, Mode=TwoWay}"
-                                                                  Click="OnConnectionPinToggled" VerticalAlignment="Center" Padding="4,2"
-                                                                  ToolTipService.ToolTip="Pin connection to top">
-                                                        <FontIcon Glyph="&#xE718;" FontSize="11"/>
-                                                    </ToggleButton>
-
-                                                    <!-- Right-click context on connection row -->
-                                                    <Grid.ContextFlyout>
-                                                        <MenuFlyout>
-                                                            <MenuFlyoutItem Text="Copy Remote Address" Click="OnCopyConnectionAddress">
-                                                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;"/></MenuFlyoutItem.Icon>
-                                                            </MenuFlyoutItem>
-                                                            <MenuFlyoutItem Text="Block Domain in Hosts" Click="OnConnectionBlockInHosts">
-                                                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE71B;"/></MenuFlyoutItem.Icon>
-                                                            </MenuFlyoutItem>
-                                                        </MenuFlyout>
-                                                    </Grid.ContextFlyout>
-                                                </Grid>
+                                                        </Grid.ContextFlyout>
+                                                    </Grid>
+                                                </Border>
                                             </DataTemplate>
                                         </ListView.ItemTemplate>
                                     </ListView>
+
 
                                     <!-- App Notes -->
                                     <TextBox Text="{Binding Notes, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"

@@ -197,24 +197,9 @@ public sealed partial class DnsManagerPage : Page
                     if (_cts.Token.IsCancellationRequested) break;
                     try
                     {
-                        // Use nslookup to force resolution through the specific DNS server
-                        // This measures actual UDP/TCP DNS query latency, not ICMP
-                        var sw = System.Diagnostics.Stopwatch.StartNew();
-                        var psi = new System.Diagnostics.ProcessStartInfo("nslookup",
-                            $"{domain} {s.Primary}")
-                        {
-                            RedirectStandardOutput = true,
-                            RedirectStandardError  = true,
-                            UseShellExecute        = false,
-                            CreateNoWindow         = true
-                        };
-                        using var proc = System.Diagnostics.Process.Start(psi)!;
-                        await proc.WaitForExitAsync(_cts.Token);
-                        sw.Stop();
-
-                        // nslookup exit 0 = success
-                        if (proc.ExitCode == 0)
-                            times.Add(sw.ElapsedMilliseconds);
+                        long ms = await MeasureDnsLatencyAsync(s.Primary, domain, _cts.Token);
+                        if (ms < long.MaxValue)
+                            times.Add(ms);
                         else
                             lost++;
                     }
@@ -259,6 +244,18 @@ public sealed partial class DnsManagerPage : Page
         }
     }
 
+    private static readonly Dictionary<string, string> _wellKnownSecondary = new()
+    {
+        { "1.1.1.1",   "1.0.0.1"   },  // Cloudflare
+        { "8.8.8.8",   "8.8.4.4"   },  // Google
+        { "9.9.9.9",   "149.112.112.112" }, // Quad9
+        { "208.67.222.222", "208.67.220.220" }, // OpenDNS
+        { "94.140.14.14",   "94.140.15.15"  }, // AdGuard
+        { "76.76.2.0",  "76.76.10.0" },  // Control D
+        { "185.228.168.9", "185.228.169.9" }, // CleanBrowsing
+        { "77.88.8.8",  "77.88.8.1"  },  // Yandex
+    };
+
     // Double-click bench result to apply that DNS
     private async void OnBenchResultDoubleTapped(object sender, Microsoft.UI.Xaml.Input.DoubleTappedRoutedEventArgs e)
     {
@@ -267,10 +264,26 @@ public sealed partial class DnsManagerPage : Page
             string adapter = AdapterCombo.SelectedItem?.ToString() ?? "";
             if (string.IsNullOrEmpty(adapter)) return;
 
-            string primary = r.Address.Split('/')[0].Trim();
+            var parts = r.Address.Split('/');
+            string primary = parts[0].Trim();
+            string secondary = parts.Length > 1 ? parts[1].Trim() : "";
+
+            if (string.IsNullOrEmpty(secondary))
+            {
+                _wellKnownSecondary.TryGetValue(primary, out string? sec);
+                secondary = sec ?? "";
+            }
+
             ApplyStatus.Text = $"Applying {r.Name} ({primary})…";
             await RunElevatedAsync("netsh",
                 $"interface ip set dns name=\"{adapter}\" static {primary}");
+            
+            if (!string.IsNullOrEmpty(secondary))
+            {
+                await RunElevatedAsync("netsh",
+                    $"interface ip add dns name=\"{adapter}\" {secondary} index=2");
+            }
+            
             ApplyStatus.Text = $"Applied {r.Name}.";
             RefreshCurrentDns();
         }
@@ -291,18 +304,23 @@ public sealed partial class DnsManagerPage : Page
         OutputBorder.Visibility = Visibility.Visible;
         OutputText.Text = $"Running {exe} {args}…\n";
 
-        string result = await Task.Run(() =>
+        string result = await Task.Run(async () =>
         {
             var psi = new System.Diagnostics.ProcessStartInfo(exe, args)
             {
                 RedirectStandardOutput = true,
+                RedirectStandardError  = true,
                 UseShellExecute        = false,
                 CreateNoWindow         = true
             };
             using var proc = System.Diagnostics.Process.Start(psi)!;
-            string o = proc.StandardOutput.ReadToEnd();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            await Task.WhenAll(stdoutTask, stderrTask);
+            string o = stdoutTask.Result;
+            string e = stderrTask.Result;
             proc.WaitForExit();
-            return o;
+            return o + e;
         });
 
         OutputText.Text = result;
@@ -310,10 +328,56 @@ public sealed partial class DnsManagerPage : Page
 
     // ── Elevated helper ───────────────────────────────────────────────────────
     private static Task RunElevatedAsync(string exe, string args) => Task.Run(() =>
+        ElevatedRunner.RunExecutable(exe, args));
+
+    private static async Task<long> MeasureDnsLatencyAsync(string dnsServer, string testDomain, CancellationToken ct)
     {
-        if (exe.Equals("netsh", StringComparison.OrdinalIgnoreCase))
-            ElevatedRunner.RunNetsh(args);
-        else
-            ElevatedRunner.RunPowerShell(args);
-    });
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            // Raw UDP DNS query with REAL timeout + cancellation (ReceiveTimeout is ignored by ReceiveAsync)
+            using var udp = new System.Net.Sockets.UdpClient();
+            udp.Connect(dnsServer, 53);
+
+            byte[] query = BuildDnsQuery(testDomain);
+            await udp.SendAsync(query, query.Length);
+
+            var recvTask = udp.ReceiveAsync();
+            var delayTask = Task.Delay(2500, ct);
+            if (await Task.WhenAny(recvTask, delayTask) != recvTask)
+                return long.MaxValue; // timeout or cancelled
+
+            _ = await recvTask;
+            sw.Stop();
+            return sw.ElapsedMilliseconds;
+        }
+        catch
+        {
+            return long.MaxValue; // timeout/error
+        }
+    }
+
+    private static byte[] BuildDnsQuery(string domain)
+    {
+        // Minimal RFC 1035 DNS query
+        var ms = new System.IO.MemoryStream();
+        // Transaction ID
+        ms.Write(new byte[] { 0x00, 0x01 }, 0, 2);
+        // Flags: standard query
+        ms.Write(new byte[] { 0x01, 0x00 }, 0, 2);
+        // Questions: 1
+        ms.Write(new byte[] { 0x00, 0x01 }, 0, 2);
+        // Answer/Authority/Additional: 0
+        ms.Write(new byte[] { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, 0, 6);
+        // QNAME
+        foreach (var label in domain.Split('.'))
+        {
+            ms.WriteByte((byte)label.Length);
+            ms.Write(System.Text.Encoding.ASCII.GetBytes(label), 0, label.Length);
+        }
+        ms.WriteByte(0); // root label
+        // QTYPE: A (1), QCLASS: IN (1)
+        ms.Write(new byte[] { 0x00, 0x01, 0x00, 0x01 }, 0, 4);
+        return ms.ToArray();
+    }
 }

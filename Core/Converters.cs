@@ -48,6 +48,24 @@ public class SizeConverter : IValueConverter
         => throw new NotImplementedException();
 }
 
+public class CriticalTooltipConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, string language)
+        => (value is bool b && b) ? "System-critical process — cannot be blocked" : "Block all network traffic for this app";
+
+    public object ConvertBack(object value, Type targetType, object parameter, string language)
+        => throw new NotImplementedException();
+}
+
+public class InverseBoolConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, string language)
+        => value is bool b && !b;
+
+    public object ConvertBack(object value, Type targetType, object parameter, string language)
+        => value is bool b && !b;
+}
+
 /// <summary>Returns Visibility.Visible when the bool is true.</summary>
 public class BoolToVisibilityConverter : IValueConverter
 {
@@ -104,6 +122,7 @@ public class StateToColorConverter : IValueConverter
             "INACTIVE"              => Brush(80,  80,  80),   // dark grey
             "N/A"                   => Brush(60,  60,  60),   // UDP
             "OBSERVED"              => Brush(0,   120, 215),  // MS blue
+            "CLOSED"                => Brush(160, 40,  40),   // red-ish — explicitly closed
             _                       => Brush(90,  90,  90)
         };
     }
@@ -148,15 +167,15 @@ public class StateToDescriptionConverter : IValueConverter
             "SYN_SENT"     => "SYN_SENT — Connection request sent, awaiting reply",
             "SYN_RCVD"     => "SYN_RCVD — Connection request received, handshake in progress",
             "FIN_WAIT"     => "FIN_WAIT — Connection closing, waiting for remote FIN",
-            "CLOSE_WAIT"   => "CLOSE_WAIT — Remote end closed, local close pending",
+            "CLOSE_WAIT"   => "CLOSE_WAIT — Remote end closed connection, local close pending",
             "CLOSING"      => "CLOSING — Both sides initiated close simultaneously",
-            "LAST_ACK"     => "LAST_ACK — Waiting for final ACK before fully closed",
-            "TIME_WAIT"    => "TIME_WAIT — Connection closed, waiting to ensure all packets delivered",
-            "CLOSED"       => "CLOSED — Connection fully terminated",
+            "LAST_ACK"     => "LAST_ACK — Waiting for final acknowledgement before fully closed",
+            "TIME_WAIT"    => "TIME_WAIT — Connection closed, draining any delayed packets",
+            "CLOSED"       => "CLOSED — Connection terminated (kept for 8 s then removed)",
             "DELETE_TCB"   => "DELETE_TCB — TCP control block being deleted",
-            "INACTIVE"     => "INACTIVE — No recent activity (UDP / idle)",
+            "INACTIVE"     => "INACTIVE — No recent activity (UDP / idle TCP)",
             "N/A"          => "N/A — UDP socket (connectionless, no state)",
-            "OBSERVED"     => "OBSERVED — Detected via network monitoring (read-only)",
+            "OBSERVED"     => "OBSERVED — Detected via network traffic monitoring",
             ""             => "Unknown state",
             _              => norm
         };
@@ -300,8 +319,23 @@ public class SpeedTierToBrushConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, string language)
     {
-        double bps = value is double d ? d : 0;
         bool dl = parameter is string p && p == "download";
+        
+        if (value is string tier)
+        {
+            return tier switch
+            {
+                "very_high"                => new SolidColorBrush(Color.FromArgb(255, 239, 68,  68)),  // red
+                "high"                     => new SolidColorBrush(Color.FromArgb(255, 249, 115, 22)),  // orange
+                "medium" when dl           => new SolidColorBrush(Color.FromArgb(255, 20,  184, 166)), // teal
+                "medium"                   => new SolidColorBrush(Color.FromArgb(255, 56,  189, 248)), // sky
+                "low" when dl              => new SolidColorBrush(Color.FromArgb(255, 16,  185, 129)), // green
+                "low"                      => new SolidColorBrush(Color.FromArgb(255, 59,  130, 246)), // blue
+                _                          => new SolidColorBrush(Color.FromArgb(100, 150, 150, 150)), // gray
+            };
+        }
+
+        double bps = value is double d ? d : 0;
         return bps switch
         {
             >= 10_000_000                  => new SolidColorBrush(Color.FromArgb(255, 239, 68,  68)),  // red
@@ -327,6 +361,30 @@ public class StringToVisibilityConverter : IValueConverter
         => (value is string s && !string.IsNullOrWhiteSpace(s) && s != "0 blocked" && s != "0")
                ? Visibility.Visible
                : Visibility.Collapsed;
+
+    public object ConvertBack(object value, Type targetType, object parameter, string language)
+        => throw new NotImplementedException();
+}
+
+/// <summary>
+/// Converts the firewall rule "Enabled" string (Yes / No / True / False) to a
+/// colour brush: green for enabled, gray for disabled/unknown.
+/// </summary>
+public class EnabledColorConverter : IValueConverter
+{
+    private static readonly Microsoft.UI.Xaml.Media.SolidColorBrush _green =
+        new(Microsoft.UI.Colors.LimeGreen);
+    private static readonly Microsoft.UI.Xaml.Media.SolidColorBrush _gray =
+        new(Microsoft.UI.Colors.Gray);
+
+    public object Convert(object value, Type targetType, object parameter, string language)
+    {
+        if (value is string s &&
+            (s.Equals("Yes",  StringComparison.OrdinalIgnoreCase) ||
+             s.Equals("True", StringComparison.OrdinalIgnoreCase)))
+            return _green;
+        return _gray;
+    }
 
     public object ConvertBack(object value, Type targetType, object parameter, string language)
         => throw new NotImplementedException();

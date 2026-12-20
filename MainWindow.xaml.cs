@@ -24,18 +24,28 @@ public sealed partial class MainWindow : Window
     // Global widget window
     private SpeedWidgetWindow? _globalWidget;
 
-    // Tray service
+    // Tray service + close-to-tray state
     private WinNetControl.Core.TrayService? _tray;
+    private bool _isWindowHidden;
+    private bool _forceExit;
+    private bool _shownTrayHint;
+    private bool _killSwitchActive;
 
-    // UX#20: debounce timer + pending latch
-    // _pendingXxx always holds the LATEST value — never dropped.
-    // _isAnimating prevents starting a 2nd animation; the running one reads
-    // the latest pending values at the text-swap point.
+    // Header live meter state (no blinking strobe, tracks peaks & real connectivity)
     private readonly System.Threading.Timer _headerDebounce;
-    private string _pendingUp    = "—";
-    private string _pendingDown  = "—";
-    private string _pendingTotal = "—";
-    private volatile bool _isAnimating = false;
+    private readonly System.Threading.Timer _healthCheckTimer;
+    private double _peakUpBps;
+    private double _peakDownBps;
+    private bool _isInternetOnline = true;
+    private string _pendingUp    = "0 B/s";
+    private string _pendingDown  = "0 B/s";
+    private string _pendingTotal = "0 B";
+    private double _pendingUpRaw;
+    private double _pendingDownRaw;
+
+    // Alert deduplication & burst guard (prevents duplicate Windows notifications for the same app)
+    private readonly Dictionary<string, DateTime> _lastWinNotifyByKey   = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTime> _lastWinNotifyByTitle = new(StringComparer.OrdinalIgnoreCase);
 
     // UX#12: alerts center
     private readonly ObservableCollection<AppAlert> _alerts = new();
@@ -67,7 +77,7 @@ public sealed partial class MainWindow : Window
             throw;
         }
 
-        try { this.SetIcon("Assets\\AppIcon.ico"); } catch { }
+        try { this.SetIcon("Assets\\AppIcon.ico"); } catch { /* icon unavailable, non-fatal */ }
         this.Closed += MainWindow_Closed;
         this.SizeChanged += OnWindowSizeChanged; // UX#18: adaptive sidebar
 
@@ -86,10 +96,15 @@ public sealed partial class MainWindow : Window
         // Wire up live speed header ticker
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
 
-        // UX#20: init debounce timer (disabled by default — enabled on first speed update)
+        // Debounced in-place header meter update (no opacity flashing!)
         _headerDebounce = new System.Threading.Timer(
             _ => DispatcherQueue?.TryEnqueue(FlushHeaderAnimation),
             null, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+
+        // Lightweight internet health dot check every 12 s
+        _healthCheckTimer = new System.Threading.Timer(
+            _ => _ = CheckHeaderConnectivityAsync(),
+            null, 2_000, 12_000);
 
         // Fix Bug-D: show — placeholder immediately so pill is never blank on first load
         this.DispatcherQueue.TryEnqueue(() =>
@@ -99,20 +114,11 @@ public sealed partial class MainWindow : Window
             HeaderTotalText.Text = "\u2014";
         });
 
-        // System tray icon
+        // System tray icon with full options menu + close-to-tray support
         this.DispatcherQueue.TryEnqueue(() =>
         {
-            try
-            {
-                _tray = new Core.TrayService(App.WindowHandle, this.DispatcherQueue);
-                _tray.SetTooltipProvider(() =>
-                {
-                    string up   = ViewModel.GlobalUploadText;
-                    string down = ViewModel.GlobalDownloadText;
-                    return $"WinNetControl  \u2191{up}  \u2193{down}";
-                });
-            }
-            catch { }
+            InitTrayService();
+            HookCloseToTray();
         });
 
         // Keyboard shortcuts
@@ -124,11 +130,12 @@ public sealed partial class MainWindow : Window
     {
         // Save window bounds before anything else disposes (Imp#29)
         SaveWindowBounds();
-        try { ViewModel.ProxyService.Stop(); } catch { }
-        try { _tray?.Dispose(); _tray = null; } catch { }
-        try { _headerDebounce?.Dispose(); } catch { }
+        try { ViewModel.ProxyService.Stop(); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[MainWindow] Error: {ex.Message}"); }
+        try { _tray?.Dispose(); _tray = null; } catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[MainWindow] Error: {ex.Message}"); }
+        try { _headerDebounce?.Dispose(); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[MainWindow] Error: {ex.Message}"); }
+        try { _healthCheckTimer?.Dispose(); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[MainWindow] Error: {ex.Message}"); }
         // Imp#24: cancel all background work in the ViewModel
-        try { ViewModel.Dispose(); } catch { }
+        try { ViewModel.Dispose(); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[MainWindow] Error: {ex.Message}"); }
     }
 
     // ── Window bounds persistence (Imp#29) ────────────────────────────────────
@@ -167,7 +174,10 @@ public sealed partial class MainWindow : Window
             ViewModel.CurrentConfig.WindowHeight = size.Height;
             ViewModel.SaveConfig();
         }
-        catch { }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[MainWindow] SaveWindowBounds error: {ex.Message}");
+        }
     }
 
     // UX#18: adaptive sidebar — collapse to compact when window < 900 px wide
@@ -228,6 +238,7 @@ public sealed partial class MainWindow : Window
             "WifiPentest"   => typeof(WifiPentestPage),
             "Hashcat"       => typeof(HashcatPage),
             "Firewall"      => typeof(FirewallPage),
+            "WfpFilters"    => typeof(WfpFiltersPage),
             "Security"      => typeof(SecurityPage),
             "Proxy"         => typeof(ProxyManagerPage),
             "Vpn"           => typeof(VpnManagerPage),
@@ -256,10 +267,6 @@ public sealed partial class MainWindow : Window
             ContentFrame.Navigate(pageType, ViewModel,
                 new Microsoft.UI.Xaml.Media.Animation.DrillInNavigationTransitionInfo());
     }
-
-    private void NavView_PaneOpening(NavigationView sender, object args) { }
-
-    private void NavView_PaneClosing(NavigationView sender, NavigationViewPaneClosingEventArgs args) { }
 
     private void ContentFrame_NavigationFailed(object sender,
                                                Microsoft.UI.Xaml.Navigation.NavigationFailedEventArgs e)
@@ -307,19 +314,21 @@ public sealed partial class MainWindow : Window
                            or nameof(ViewModel.GlobalDownloadText)
                            or nameof(ViewModel.GlobalTotalText))
         {
-            // Fix Bug-C: do NOT add ↑/↓ prefix — FontIcon in XAML already shows the arrows.
-            // Fix Bug-A: always latch latest values; the running animation reads them at swap time.
+            _pendingUpRaw   = ViewModel.GlobalUploadSpeed;
+            _pendingDownRaw = ViewModel.GlobalDownloadSpeed;
+            if (_pendingUpRaw   > _peakUpBps)   _peakUpBps   = _pendingUpRaw;
+            if (_pendingDownRaw > _peakDownBps) _peakDownBps = _pendingDownRaw;
+
             _pendingUp    = ViewModel.GlobalUploadText;
             _pendingDown  = ViewModel.GlobalDownloadText;
             _pendingTotal = ViewModel.GlobalTotalText;
-            _headerDebounce.Change(80, System.Threading.Timeout.Infinite);
+            _headerDebounce.Change(120, System.Threading.Timeout.Infinite);
         }
         else if (e.PropertyName is nameof(ViewModel.BlockedCountText))
         {
-            // Badge update is infrequent — run directly on UI thread
+            // Badge update only — health dot now reflects REAL connectivity / kill-switch state!
             DispatcherQueue.TryEnqueue(() =>
             {
-                // FIX Bug#21: parse count from "N blocked" and toggle badge visibility
                 int blockedCount = 0;
                 var parts = ViewModel.BlockedCountText?.Split(' ');
                 if (parts?.Length > 0) int.TryParse(parts[0], out blockedCount);
@@ -329,11 +338,6 @@ public sealed partial class MainWindow : Window
                     HeaderBlockedBadge.Visibility = Visibility.Visible;
                     HeaderBlockedText.Text        = ViewModel.BlockedCountText;
 
-                    // Health dot — smooth transition to red
-                    AnimateHealthDotColor(Microsoft.UI.ColorHelper.FromArgb(255, 239, 68, 68));
-                    ToolTipService.SetToolTip(HeaderHealthDot, $"{blockedCount} app(s) blocked");
-
-                    // UX#11: Connections dot — orange when blocked apps exist
                     NavConnDot.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(
                         Microsoft.UI.ColorHelper.FromArgb(255, 251, 146, 60));
                     ToolTipService.SetToolTip(NavConnDot, $"{blockedCount} app(s) blocked");
@@ -343,11 +347,6 @@ public sealed partial class MainWindow : Window
                     HeaderBlockedBadge.Visibility = Visibility.Collapsed;
                     HeaderBlockedText.Text        = string.Empty;
 
-                    // Health dot — smooth transition to green
-                    AnimateHealthDotColor(Microsoft.UI.ColorHelper.FromArgb(255, 16, 185, 129));
-                    ToolTipService.SetToolTip(HeaderHealthDot, "All apps unblocked");
-
-                    // UX#11: Connections dot — green when all apps are unblocked
                     NavConnDot.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(
                         Microsoft.UI.ColorHelper.FromArgb(255, 16, 185, 129));
                     ToolTipService.SetToolTip(NavConnDot, "All apps unblocked");
@@ -356,57 +355,83 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    // ── Header animation ─────────────────────────────────────────────────────
-    // Animates HeaderPillContent as ONE unit — every child fades in sync.
-    // Fix Bug-A: values always latched in _pendingXxx, never dropped.
-    // Fix Bug-B: no async/await across the timer boundary — everything runs
-    //            synchronously on the dispatcher via a two-part callback chain.
+    // ── Non-blinking in-place top network meter update ────────────────────────
     private void FlushHeaderAnimation()
     {
-        // If already animating, the running cycle will use the latest _pendingXxx
-        // values (latched above) when it reaches the text-swap point.
-        if (_isAnimating) return;
-        _isAnimating = true;
+        HeaderUpText.Text    = _pendingUp;
+        HeaderDownText.Text  = _pendingDown;
+        HeaderTotalText.Text = _pendingTotal;
 
-        // ── Fade OUT (70 ms) ────────────────────────────────────────────────
-        var fadeOut = new DoubleAnimation
+        // Subtle activity color coding: vivid when transferring, muted gray when idle
+        var idleColor = Microsoft.UI.ColorHelper.FromArgb(255, 148, 163, 184); // #94A3B8
+        var upColor   = _pendingUpRaw   >= 1 ? Microsoft.UI.ColorHelper.FromArgb(255, 59, 130, 246) : idleColor; // #3B82F6
+        var downColor = _pendingDownRaw >= 1 ? Microsoft.UI.ColorHelper.FromArgb(255, 16, 185, 129) : idleColor; // #10B981
+
+        var upBrush   = new Microsoft.UI.Xaml.Media.SolidColorBrush(upColor);
+        var downBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(downColor);
+        HeaderUpText.Foreground   = upBrush;
+        HeaderUpIcon.Foreground   = upBrush;
+        HeaderDownText.Foreground = downBrush;
+        HeaderDownIcon.Foreground = downBrush;
+
+        string tip = $"↑ Upload: {_pendingUp} (Peak: {FormatMeterSpeed(_peakUpBps)})\n" +
+                     $"↓ Download: {_pendingDown} (Peak: {FormatMeterSpeed(_peakDownBps)})\n" +
+                     $"Session Total: {_pendingTotal}  (↑ {ViewModel.GlobalTotalSentText} / ↓ {ViewModel.GlobalTotalReceivedText})\n" +
+                     $"Click to open Monitoring";
+        ToolTipService.SetToolTip(HeaderSpeedPill, tip);
+    }
+
+    private static string FormatMeterSpeed(double bps)
+    {
+        if (bps >= 1_000_000) return $"{bps / 1_000_000:F1} MB/s";
+        if (bps >= 1_000)     return $"{bps / 1_000:F1} KB/s";
+        return $"{bps:F0} B/s";
+    }
+
+    private async System.Threading.Tasks.Task CheckHeaderConnectivityAsync()
+    {
+        bool online = false;
+        try
         {
-            From           = HeaderPillContent.Opacity,
-            To             = 0.15,
-            Duration       = TimeSpan.FromMilliseconds(70),
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn }
-        };
-        var sbOut = new Storyboard();
-        Storyboard.SetTarget(fadeOut, HeaderPillContent);
-        Storyboard.SetTargetProperty(fadeOut, "Opacity");
-        sbOut.Children.Add(fadeOut);
+            using var ping = new System.Net.NetworkInformation.Ping();
+            var reply = await ping.SendPingAsync("1.1.1.1", 2000);
+            if (reply.Status != System.Net.NetworkInformation.IPStatus.Success)
+                reply = await ping.SendPingAsync("8.8.8.8", 2000);
+            online = reply.Status == System.Net.NetworkInformation.IPStatus.Success;
+        }
+        catch { online = false; }
 
-        // When fade-out completes, swap text and fade back in
-        sbOut.Completed += (_, _) =>
+        _isInternetOnline = online;
+        DispatcherQueue?.TryEnqueue(UpdateHeaderHealthDot);
+    }
+
+    private void UpdateHeaderHealthDot()
+    {
+        if (_killSwitchActive)
         {
-            // Fix Bug-D: always apply latest pending values (never stale)
-            HeaderUpText.Text    = _pendingUp;
-            HeaderDownText.Text  = _pendingDown;
-            HeaderTotalText.Text = _pendingTotal;
+            AnimateHealthDotColor(Microsoft.UI.ColorHelper.FromArgb(255, 245, 158, 11)); // Amber
+            ToolTipService.SetToolTip(HeaderHealthDot, "Kill Switch ACTIVE — outbound traffic blocked");
+        }
+        else if (_isInternetOnline)
+        {
+            AnimateHealthDotColor(Microsoft.UI.ColorHelper.FromArgb(255, 16, 185, 129)); // Green
+            ToolTipService.SetToolTip(HeaderHealthDot, "Internet connected");
+        }
+        else
+        {
+            AnimateHealthDotColor(Microsoft.UI.ColorHelper.FromArgb(255, 239, 68, 68)); // Red
+            ToolTipService.SetToolTip(HeaderHealthDot, "No internet connectivity detected");
+        }
+    }
 
-            // ── Fade IN (140 ms) ──────────────────────────────────────────
-            HeaderPillContent.Opacity = 0.15;
-            var fadeIn = new DoubleAnimation
-            {
-                From           = 0.15,
-                To             = 1.0,
-                Duration       = TimeSpan.FromMilliseconds(140),
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-            };
-            var sbIn = new Storyboard();
-            Storyboard.SetTarget(fadeIn, HeaderPillContent);
-            Storyboard.SetTargetProperty(fadeIn, "Opacity");
-            sbIn.Children.Add(fadeIn);
-            sbIn.Completed += (_, _) => _isAnimating = false;
-            sbIn.Begin();
-        };
+    private void OnHeaderMeterTapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
+        => NavigateTo("Monitoring");
 
-        sbOut.Begin();
+    private void OnHeaderBlockedTapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
+    {
+        e.Handled = true;
+        ViewModel.SelectedFilter = "Blocked Only";
+        NavigateTo("Connections");
     }
 
     // Smooth health dot color transition via lerp — avoids instant color jump
@@ -469,33 +494,34 @@ public sealed partial class MainWindow : Window
         ViewModel.SaveConfig();
     }
 
-    // ── IMP#26: App-wide toast notification ───────────────────────────────────
+    // ── Native Windows Notifications (replaces in-app InfoBar popup!) ─────────
     /// <summary>
-    /// Shows a floating InfoBar toast that auto-dismisses after <paramref name="durationMs"/> ms.
-    /// Call from any page via <c>App.MainWindow.ShowToast(...)</c>.
+    /// Shows a native Windows notification via the system tray icon instead of
+    /// covering the app UI with an in-app InfoBar banner.
     /// </summary>
-    /// <param name="title">Bold title line.</param>
-    /// <param name="message">Descriptive body text.</param>
-    /// <param name="severity">"success" | "warning" | "error" | "info"</param>
-    /// <param name="durationMs">Auto-close delay (default 3 s).</param>
-    public async void ShowToast(string title, string message,
-                                string severity = "info", int durationMs = 3000)
+    public void ShowToast(string title, string message,
+                          string severity = "info", int durationMs = 3000)
     {
-        AppToast.Severity = severity.ToLowerInvariant() switch
+        var icon = severity.ToLowerInvariant() switch
         {
-            "success" => Microsoft.UI.Xaml.Controls.InfoBarSeverity.Success,
-            "warning" => Microsoft.UI.Xaml.Controls.InfoBarSeverity.Warning,
-            "error"   => Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error,
-            _         => Microsoft.UI.Xaml.Controls.InfoBarSeverity.Informational
+            "warning" => Core.TrayBalloonIcon.Warning,
+            "error"   => Core.TrayBalloonIcon.Error,
+            _         => Core.TrayBalloonIcon.Info
         };
-        AppToast.Title   = title;
-        AppToast.Message = message;
-        AppToast.IsOpen  = true;
+        bool silent = icon == Core.TrayBalloonIcon.Info;
 
-        await System.Threading.Tasks.Task.Delay(durationMs);
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            string dedupeKey = $"{title}|{message}";
+            var now = DateTime.Now;
+            if (_lastWinNotifyByKey.TryGetValue(dedupeKey, out var lastKey) &&
+                (now - lastKey).TotalSeconds < 30)
+                return;
+            _lastWinNotifyByKey[dedupeKey] = now;
 
-        // Only close if still showing this toast (user may have closed it already)
-        if (AppToast.IsOpen) AppToast.IsOpen = false;
+            InitTrayService();
+            _tray?.ShowBalloon(title, message, icon, silent);
+        });
     }
 
     /// <summary>
@@ -546,21 +572,157 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    // ── Minimize to Tray ──────────────────────────────────────────────────────
-    // FIX Bug#1: removed the 5-second auto-restore (Task.Delay) that always
-    //            brought the window back — the window now stays hidden until
-    //            the user clicks the tray icon.
-    // FIX Bug#22: reuse the existing _tray if it was already created in the
-    //             constructor to avoid instantiating two TrayService instances.
-    private void OnMinimizeToTrayClicked(object sender, RoutedEventArgs e)
+    private void InitTrayService()
     {
-        if (_tray == null)
+        if (_tray != null) return;
+        try
+        {
+            nint hwnd = App.WindowHandle != 0
+                ? App.WindowHandle
+                : WinRT.Interop.WindowNative.GetWindowHandle(this);
+
+            _tray = new Core.TrayService(hwnd, this.DispatcherQueue);
+            _tray.SetTooltipProvider(() =>
+            {
+                string up   = ViewModel.GlobalUploadText;
+                string down = ViewModel.GlobalDownloadText;
+                string ks   = _killSwitchActive ? " [KILL SWITCH]" : "";
+                return $"WinNetControl{ks}  \u2191{up}  \u2193{down}";
+            });
+            _tray.SetStateProvider(() => new Core.TrayMenuState
+            {
+                IsWindowVisible       = !_isWindowHidden,
+                BlockNewApps          = ViewModel.BlockNewApps,
+                MinimizeToTrayOnClose = ViewModel.CurrentConfig.MinimizeToTrayOnClose,
+                StartWithWindows      = ViewModel.StartWithWindows,
+                KillSwitchActive      = _killSwitchActive,
+                SpeedHeader           = $"WinNetControl  \u2191{ViewModel.GlobalUploadText}  \u2193{ViewModel.GlobalDownloadText}"
+            });
+            _tray.SetCommandHandler(HandleTrayCommand);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[MainWindow] TrayService error: {ex.Message}");
+        }
+    }
+
+    private void HookCloseToTray()
+    {
+        try
         {
             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            _tray = new Core.TrayService(hwnd, DispatcherQueue);
+            var appWin = Microsoft.UI.Windowing.AppWindow.GetFromWindowId(
+                Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hwnd));
+            appWin.Closing += (_, args) =>
+            {
+                if (!_forceExit && ViewModel.CurrentConfig.MinimizeToTrayOnClose)
+                {
+                    args.Cancel = true;
+                    HideToTray();
+                    if (!_shownTrayHint)
+                    {
+                        _shownTrayHint = true;
+                        _tray?.ShowBalloon(
+                            "WinNetControl is still running",
+                            "Right-click the tray icon for quick controls, or click it to restore.");
+                    }
+                }
+            };
         }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[MainWindow] HookCloseToTray error: {ex.Message}");
+        }
+    }
+
+    private void HideToTray()
+    {
+        InitTrayService();
+        _isWindowHidden = true;
         this.Hide();
     }
+
+    private void RestoreFromTray()
+    {
+        _isWindowHidden = false;
+        this.Show();
+        this.Activate();
+        try
+        {
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            var appWin = Microsoft.UI.Windowing.AppWindow.GetFromWindowId(
+                Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hwnd));
+            if (appWin.Presenter is Microsoft.UI.Windowing.OverlappedPresenter op &&
+                op.State == Microsoft.UI.Windowing.OverlappedPresenterState.Minimized)
+                op.Restore();
+        }
+        catch { }
+    }
+
+    private async void HandleTrayCommand(Core.TrayCommand cmd)
+    {
+        switch (cmd)
+        {
+            case Core.TrayCommand.ToggleVisibility:
+                if (_isWindowHidden) RestoreFromTray();
+                else HideToTray();
+                break;
+            case Core.TrayCommand.ShowDashboard:   RestoreFromTray(); NavigateTo("Dashboard"); break;
+            case Core.TrayCommand.ShowConnections: RestoreFromTray(); NavigateTo("Connections"); break;
+            case Core.TrayCommand.ShowMonitoring:  RestoreFromTray(); NavigateTo("Monitoring"); break;
+            case Core.TrayCommand.ShowFirewall:    RestoreFromTray(); NavigateTo("Firewall"); break;
+            case Core.TrayCommand.ShowWfpFilters:  RestoreFromTray(); NavigateTo("WfpFilters"); break;
+            case Core.TrayCommand.ShowInternetFix: RestoreFromTray(); NavigateTo("Reset"); break;
+            case Core.TrayCommand.ShowOptimizer:   RestoreFromTray(); NavigateTo("Optimizer"); break;
+            case Core.TrayCommand.ToggleSpeedWidget:
+                OnToggleGlobalWidget(this, new RoutedEventArgs());
+                break;
+            case Core.TrayCommand.ToggleBlockNew:
+                ViewModel.BlockNewApps = !ViewModel.BlockNewApps;
+                _tray?.ShowBalloon("Block New Apps",
+                    ViewModel.BlockNewApps ? "Auto-blocking newly detected apps." : "Disabled auto-block for new apps.");
+                break;
+            case Core.TrayCommand.ToggleMinimizeToTrayOnClose:
+                ViewModel.CurrentConfig.MinimizeToTrayOnClose = !ViewModel.CurrentConfig.MinimizeToTrayOnClose;
+                ViewModel.SaveConfig();
+                break;
+            case Core.TrayCommand.ToggleStartWithWindows:
+                ViewModel.StartWithWindows = !ViewModel.StartWithWindows;
+                break;
+            case Core.TrayCommand.ToggleKillSwitch:
+                bool enable = !_killSwitchActive;
+                var (ok, msg) = await System.Threading.Tasks.Task.Run(() =>
+                    enable ? Core.NetworkOptimizeService.EnableKillSwitch()
+                           : Core.NetworkOptimizeService.DisableKillSwitch());
+                if (ok) { _killSwitchActive = enable; UpdateHeaderHealthDot(); }
+                _tray?.ShowBalloon(
+                    enable ? "Kill Switch ENABLED" : "Kill Switch DISABLED",
+                    ok ? (enable ? "All outbound internet traffic is blocked." : "Outbound internet access restored.") : msg,
+                    isWarning: enable || !ok);
+                break;
+            case Core.TrayCommand.FlushDns:
+                var (dnsOk, dnsMsg) = await System.Threading.Tasks.Task.Run(Core.NetworkOptimizeService.FlushDns);
+                _tray?.ShowBalloon("Flush DNS", dnsOk ? "DNS resolver cache flushed." : dnsMsg, !dnsOk);
+                break;
+            case Core.TrayCommand.RefreshConnections:
+                ViewModel.ForceRefresh();
+                _tray?.ShowBalloon("WinNetControl", "Connection list refreshed.");
+                break;
+            case Core.TrayCommand.RestoreInternet:
+                var (restOk, restMsg) = await System.Threading.Tasks.Task.Run(Core.NetworkOptimizeService.DisableKillSwitch);
+                if (restOk) { _killSwitchActive = false; UpdateHeaderHealthDot(); }
+                _tray?.ShowBalloon("Internet Restored", restOk ? "Outbound firewall policy restored." : restMsg, !restOk);
+                break;
+            case Core.TrayCommand.ExitApp:
+                _forceExit = true;
+                this.Close();
+                break;
+        }
+    }
+
+    // ── Minimize to Tray ──────────────────────────────────────────────────────
+    private void OnMinimizeToTrayClicked(object sender, RoutedEventArgs e)
+        => HideToTray();
 
     // ── Keyboard shortcuts ────────────────────────────────────────────────────
     private void OnGlobalKeyDown(object sender,
@@ -690,7 +852,9 @@ public sealed partial class MainWindow : Window
             XamlRoot        = this.Content.XamlRoot
         };
 
-        try { await dialog.ShowAsync(); } catch { }
+        try { await dialog.ShowAsync(); }
+        catch (OperationCanceledException) { /* dialog dismissed */ }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[Dialog] {ex.Message}"); }
     }
 
     // ── UX#12: Notification / alerts center ─────────────────────────────────
@@ -703,6 +867,14 @@ public sealed partial class MainWindow : Window
     {
         DispatcherQueue.TryEnqueue(() =>
         {
+            // Deduplicate identical alerts within 30 s so the same app never spams
+            string dedupeKey = $"{title}|{body}";
+            var now = DateTime.Now;
+            if (_lastWinNotifyByKey.TryGetValue(dedupeKey, out var lastExact) &&
+                (now - lastExact).TotalSeconds < 30)
+                return;
+            _lastWinNotifyByKey[dedupeKey] = now;
+
             // Cap at 20 entries (oldest evicted first)
             if (_alerts.Count >= 20) _alerts.RemoveAt(_alerts.Count - 1);
             _alerts.Insert(0, new AppAlert
@@ -711,13 +883,27 @@ public sealed partial class MainWindow : Window
                 Body      = body,
                 IconGlyph = iconGlyph,
                 Color     = color,
-                Timestamp = DateTime.Now
+                Timestamp = now
             });
 
             _unreadCount++;
             BellBadgeText.Text      = _unreadCount > 99 ? "99+" : _unreadCount.ToString();
             BellBadge.Visibility    = Visibility.Visible;
             AlertsEmptyLabel.Visibility = Visibility.Collapsed;
+
+            // Surface alert via native Windows notification (burst-limited per title within 4 s)
+            if (!_lastWinNotifyByTitle.TryGetValue(title, out var lastTitle) ||
+                (now - lastTitle).TotalSeconds >= 4)
+            {
+                _lastWinNotifyByTitle[title] = now;
+                bool isWarn = color.Contains("EF4444", StringComparison.OrdinalIgnoreCase)
+                           || color.Contains("F59E0B", StringComparison.OrdinalIgnoreCase)
+                           || color.Contains("DC2626", StringComparison.OrdinalIgnoreCase);
+                InitTrayService();
+                _tray?.ShowBalloon(title, body,
+                    isWarn ? Core.TrayBalloonIcon.Warning : Core.TrayBalloonIcon.Info,
+                    silent: !isWarn);
+            }
         });
     }
 

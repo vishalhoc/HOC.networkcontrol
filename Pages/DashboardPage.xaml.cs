@@ -10,6 +10,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Net.NetworkInformation;
+using System.Text.Json;
 using System.Threading.Tasks;
 
 namespace WinNetControl.Pages;
@@ -44,9 +45,11 @@ public sealed partial class DashboardPage : Page
     private double _lastJitterMs = -1;
     private bool   _lastPacketLost;
 
-    // Alert list
+    // Alert list (seeded once so already-blocked apps never spam on visit/restart)
     private readonly ObservableCollection<DashboardAlert> _alerts = new();
-    private readonly HashSet<string> _alertedApps = new();
+    private readonly HashSet<string> _alertedApps = new(StringComparer.OrdinalIgnoreCase);
+    private bool _blockedBaselineSeeded;
+    private bool _wasOffline;
 
     // BUG#7: track when this page session started so GetConnectionUptime
     // returns a meaningful NIC/session-relative age rather than OS uptime.
@@ -138,10 +141,10 @@ public sealed partial class DashboardPage : Page
         CardUpload.Text   = ViewModel.GlobalUploadText;
         CardDownload.Text = ViewModel.GlobalDownloadText;
 
-        // FIX Bug#29: use safe Max with null/empty guard to prevent InvalidOperationException
+        // Global upload/download sum (matches header & cards accurately — was Max)
         var processes = ViewModel.Processes;
-        double up   = processes.Count > 0 ? processes.Max(p => p.UploadSpeed)   : 0;
-        double down = processes.Count > 0 ? processes.Max(p => p.DownloadSpeed) : 0;
+        double up   = processes.Count > 0 ? processes.Sum(p => p.UploadSpeed)   : 0;
+        double down = processes.Count > 0 ? processes.Sum(p => p.DownloadSpeed) : 0;
 
         if (up   > _peakUpload)   _peakUpload   = up;
         if (down > _peakDownload) _peakDownload = down;
@@ -176,30 +179,36 @@ public sealed partial class DashboardPage : Page
         TotalSent.Text     = ViewModel.GlobalTotalSentText;
         TotalRecv.Text     = ViewModel.GlobalTotalReceivedText;
 
-        // Check for blocked new apps (alert)
-        var newlyBlocked = processes
+        // Quietly track blocked apps inside Dashboard's local event card only.
+        // Do NOT emit global Windows notifications here — ConnectionManagerPage
+        // already notifies once on explicit user block actions.
+        var currentlyBlocked = processes
             .Where(p => p.IsBlocked)
             .Select(p => p.ProcessName)
-            .Except(_alertedApps)
-            .ToList();
-        foreach (var name in newlyBlocked)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (!_blockedBaselineSeeded)
         {
-            _alertedApps.Add(name);
-            AddAlert($"Blocked: {name}", Microsoft.UI.Colors.IndianRed);
-            // UX#12: also push to global notification bell
-            App.MainWindow?.AddAlert(
-                "New Block Detected",
-                $"{name} is now blocked from network access.",
-                "\uF140", "#EF4444");
+            _blockedBaselineSeeded = true;
+            foreach (var name in currentlyBlocked) _alertedApps.Add(name);
+        }
+        else
+        {
+            var newlyBlocked = currentlyBlocked.Except(_alertedApps).ToList();
+            foreach (var name in newlyBlocked)
+            {
+                _alertedApps.Add(name);
+                AddAlert($"Blocked: {name}", Microsoft.UI.Colors.IndianRed);
+            }
         }
     }
 
     // ── Network Info async load ───────────────────────────────────────────────
     private async Task LoadNetworkInfoAsync()
     {
-        await Task.Run(() =>
+        try
         {
-            try
+            await Task.Run(() =>
             {
                 var ifaces = NetworkInterface.GetAllNetworkInterfaces()
                     .Where(n => n.OperationalStatus == OperationalStatus.Up
@@ -247,41 +256,43 @@ public sealed partial class DashboardPage : Page
 
                 // Public IP (fire and forget, non-blocking)
                 _ = FetchPublicIpAsync();
-            }
-            catch { }
-        });
+            });
 
-        // Internet status check
-        bool isOnline = await CheckInternetAsync();
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            InternetStatus.Text = isOnline ? "Connected" : "No Internet";
-            StatusDot.Fill = new SolidColorBrush(isOnline ? Microsoft.UI.Colors.LimeGreen : Microsoft.UI.Colors.Red);
-            if (!isOnline)
+            // Internet status check
+            bool isOnline = await CheckInternetAsync();
+            DispatcherQueue.TryEnqueue(() =>
             {
-                AddAlert("Internet connection lost!", Microsoft.UI.Colors.Red);
-                // UX#12: global bell alert
-                App.MainWindow?.AddAlert(
-                    "Internet Lost",
-                    "No internet connectivity detected.",
-                    "\uE774", "#EF4444");
-            }
-        });
+                InternetStatus.Text = isOnline ? "Connected" : "No Internet";
+                StatusDot.Fill = new SolidColorBrush(isOnline ? Microsoft.UI.Colors.LimeGreen : Microsoft.UI.Colors.Red);
+                if (!isOnline && !_wasOffline)
+                {
+                    AddAlert("Internet connection lost!", Microsoft.UI.Colors.Red);
+                    // UX#12: global bell alert
+                    App.MainWindow?.AddAlert(
+                        "Internet Lost",
+                        "No internet connectivity detected.",
+                        "\uE774", "#EF4444");
+                }
+                _wasOffline = !isOnline;
+            });
 
-        BuildHealthItems();
+            BuildHealthItems();
+        }
+        catch (Exception ex)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                SubtitleText.Text = $"Error: {ex.Message}";
+                System.Diagnostics.Debug.WriteLine($"[Dashboard] LoadNetworkInfo failed: {ex.Message}");
+            });
+        }
     }
 
     private static string GetWifiSignal()
     {
         try
         {
-            var psi = new System.Diagnostics.ProcessStartInfo("netsh",
-                "wlan show interfaces")
-            { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
-            var proc = System.Diagnostics.Process.Start(psi);
-            if (proc == null) return "N/A";
-            string output = proc.StandardOutput.ReadToEnd();
-            proc.WaitForExit();
+            var (_, output) = Core.ElevatedRunner.RunDirect("netsh", "wlan show interfaces", 5_000);
             var match = System.Text.RegularExpressions.Regex.Match(output, @"Signal\s*:\s*(\d+)%");
             return match.Success ? $"{match.Groups[1].Value}%" : "N/A (wired?)";
         }
@@ -298,32 +309,26 @@ public sealed partial class DashboardPage : Page
     {
         try
         {
-            // Attempt to find the active NIC and read its DHCP lease time
-            var ifaces = NetworkInterface.GetAllNetworkInterfaces();
-            var primary = ifaces.FirstOrDefault(n =>
-                n.OperationalStatus == OperationalStatus.Up &&
-                n.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
-                n.NetworkInterfaceType != NetworkInterfaceType.Tunnel);
+            // Get the most recently connected active adapter
+            var adapter = NetworkInterface.GetAllNetworkInterfaces()
+                .Where(n => n.OperationalStatus == OperationalStatus.Up
+                         && n.NetworkInterfaceType != NetworkInterfaceType.Loopback
+                         && n.NetworkInterfaceType != NetworkInterfaceType.Tunnel)
+                .FirstOrDefault();
+            if (adapter == null) return "Unknown";
 
-            if (primary != null)
-            {
-                var props = primary.GetIPProperties();
-                // DHCP lease obtained time gives us when this interface connected
-                var dhcpProps = props.GetIPv4Properties();
-                if (dhcpProps?.IsDhcpEnabled == true)
-                {
-                    // LeaseObtained is not directly available via BCL; use
-                    // session age as best available proxy for NIC connection time
-                    var sessionAge = DateTime.Now - _pageLoadTime;
-                    return $"{(int)sessionAge.TotalHours:D2}:{sessionAge.Minutes:D2}:{sessionAge.Seconds:D2}";
-                }
-            }
-
-            // Fallback: report session duration with clear qualifier
-            var age = DateTime.Now - _pageLoadTime;
-            return $"{(int)age.TotalHours:D2}:{age.Minutes:D2}:{age.Seconds:D2}";
+            // Try DHCP lease time as a proxy for connection age
+            var ipProps = adapter.GetIPProperties();
+            // Fall back to system uptime as a reasonable proxy
+            var uptime = TimeSpan.FromMilliseconds(Environment.TickCount64);
+            if (uptime.TotalDays >= 1)
+                return $"{(int)uptime.TotalDays}d {uptime.Hours}h {uptime.Minutes}m";
+            else if (uptime.TotalHours >= 1)
+                return $"{(int)uptime.TotalHours}h {uptime.Minutes}m {uptime.Seconds}s";
+            else
+                return $"{uptime.Minutes}m {uptime.Seconds}s";
         }
-        catch { return "—"; }
+        catch { return "Unknown"; }
     }
 
     private async Task FetchPublicIpAsync()
@@ -331,14 +336,21 @@ public sealed partial class DashboardPage : Page
         string ip  = string.Empty;
         string isp = string.Empty;
 
-        // --- Attempt 1: ip-api.com (HTTPS, returns IP + ISP in one call) ---
+        // --- Attempt 1: ipwho.is (free HTTPS, returns IP + ISP in one call — ip-api.com free tier is HTTP-only!) ---
         try
         {
             using var cts1 = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(4));
             string json = await _httpClient.GetStringAsync(
-                new Uri("https://ip-api.com/json/?fields=query,isp,status"), cts1.Token);
-            ip  = ExtractJsonField(json, "query");
-            isp = ExtractJsonField(json, "isp");
+                new Uri("https://ipwho.is/"), cts1.Token);
+            ip  = ExtractJsonField(json, "ip");
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                if (doc.RootElement.TryGetProperty("connection", out var conn) &&
+                    conn.TryGetProperty("isp", out var ispProp))
+                    isp = ispProp.GetString() ?? "";
+            }
+            catch { }
         }
         catch { /* fall through */ }
 
@@ -381,18 +393,17 @@ public sealed partial class DashboardPage : Page
         });
     }
 
-    /// <summary>Extracts a string value from a simple flat JSON object without a JSON library.</summary>
-    private static string ExtractJsonField(string json, string key)
+    /// <summary>Extracts a string value from a simple flat JSON object.</summary>
+    private static string ExtractJsonField(string json, string field)
     {
         try
         {
-            // Looks for: "key":"value"  or  "key": "value"
-            var pattern = "\"" + key + "\":\\s*\"([^\"]*)\""
-;
-            var m = System.Text.RegularExpressions.Regex.Match(json, pattern);
-            return m.Success ? m.Groups[1].Value.Trim() : string.Empty;
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty(field, out var val))
+                return val.GetString() ?? "";
         }
-        catch { return string.Empty; }
+        catch { }
+        return "";
     }
 
     private static async Task<bool> CheckInternetAsync()
@@ -661,6 +672,15 @@ public sealed partial class DashboardPage : Page
                     Convert.ToByte(hex.Substring(7, 2), 16)));
         }
         catch { /* ignore colour parse errors */ }
+    }
+
+    // ── Quick Flush DNS ───────────────────────────────────────────────────────
+    private async void OnQuickFlushDns(object sender, RoutedEventArgs e)
+    {
+        var (ok, output) = await Task.Run(Core.NetworkOptimizeService.FlushDns);
+        AddAlert(ok ? "DNS cache flushed." : $"Flush DNS failed: {output}",
+            ok ? Microsoft.UI.Colors.LimeGreen : Microsoft.UI.Colors.OrangeRed);
+        App.MainWindow?.ShowToast("DNS Cache", ok ? "DNS resolver cache flushed." : output, ok ? "success" : "error");
     }
 
     // ── Quick Launch navigation ────────────────────────────────────────────────

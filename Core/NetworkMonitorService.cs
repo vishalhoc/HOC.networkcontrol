@@ -6,12 +6,24 @@ using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using System.ServiceProcess;
 using WinNetControl.Models;
 
 namespace WinNetControl.Core;
 
 public class NetworkMonitorService
 {
+    // Processes that host essential Windows network infrastructure — never block
+    private static readonly System.Collections.Generic.HashSet<string> _criticalProcessNames =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            "svchost", "System", "lsass", "wininit", "services", "smss",
+            "csrss", "winlogon", "spoolsv", "SearchHost", "MsMpEng"
+        };
+
+    // PID -> hosted service names (cached, populated async on first sight)
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> _svchostCache = new();
+
     // UI-thread dispatcher — required to marshal PropertyChanged events safely
     private readonly Microsoft.UI.Dispatching.DispatcherQueue? _dispatcher;
 
@@ -191,6 +203,32 @@ public class NetworkMonitorService
                         ParentProcessName = GetParentProcessName(pid),
                         LaunchCount = count
                     };
+
+                    // Mark critical processes
+                    bool isCritical = _criticalProcessNames.Contains(info.ProcessName);
+                    info.IsSystemCritical = isCritical;
+
+                    // Enrich svchost with service names (async to avoid blocking the monitor loop)
+                    if (string.Equals(info.ProcessName, "svchost", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int snapPid = info.ProcessId;
+                        System.Threading.Tasks.Task.Run(() =>
+                        {
+                            string label = GetSvchostLabel(snapPid);
+                            info.DisplayName = $"svchost [{label}]";
+                            info.ServiceDescription = label;
+                            // Mark as critical if hosting a critical service
+                            foreach (var critSvc in _criticalServiceNames)
+                            {
+                                if (label.Contains(critSvc, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    info.IsSystemCritical = true;
+                                    break;
+                                }
+                            }
+                        });
+                    }
+
                     _processMap[pid] = info;
                     
                     if (count == 1)
@@ -205,12 +243,13 @@ public class NetworkMonitorService
                     info.CurrentConnections.Add(conn);
                 }
 
-                // Resolve adapter from first local IP — marshal to UI thread
-                if (string.IsNullOrEmpty(info.AdapterName) && info.CurrentConnections.Count > 0)
+                // Resolve best adapter: prefer real non-loopback NIC over Loopback Pseudo-Interface
+                if (info.CurrentConnections.Count > 0 &&
+                    (string.IsNullOrEmpty(info.AdapterName) ||
+                     info.AdapterName.StartsWith("Loopback", StringComparison.OrdinalIgnoreCase)))
                 {
-                    string localIp = info.CurrentConnections[0].LocalAddress;
-                    string adapterName = GetAdapterNameForLocalIp(localIp);
-                    if (!string.IsNullOrEmpty(adapterName))
+                    string adapterName = GetBestAdapterName(info.CurrentConnections);
+                    if (!string.IsNullOrEmpty(adapterName) && adapterName != info.AdapterName)
                     {
                         var capturedInfo = info;
                         var capturedName = adapterName;
@@ -283,24 +322,168 @@ public class NetworkMonitorService
         }
     }
 
-    /// <summary>Returns the NIC friendly name whose unicast address matches the given local IP string.</summary>
-    private static string GetAdapterNameForLocalIp(string localIp)
+    /// <summary>
+    /// Picks the best NIC name for a process's connections: prefers a real non-loopback
+    /// adapter (e.g. Ethernet / Wi-Fi) over Loopback, and shortens "Loopback Pseudo-Interface 1".
+    /// </summary>
+    private static string GetBestAdapterName(IEnumerable<ProcessConnection> conns)
     {
-        if (string.IsNullOrWhiteSpace(localIp) || localIp == "0.0.0.0" || localIp == "::") return string.Empty;
         try
         {
+            var ipToName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
             {
                 if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                string name = nic.Name;
+                if (name.StartsWith("Loopback", StringComparison.OrdinalIgnoreCase))
+                    name = "Loopback";
                 foreach (var addr in nic.GetIPProperties().UnicastAddresses)
+                    ipToName[addr.Address.ToString()] = name;
+            }
+
+            string fallback = string.Empty;
+            foreach (var c in conns)
+            {
+                if (string.IsNullOrWhiteSpace(c.LocalAddress) || c.LocalAddress == "0.0.0.0" || c.LocalAddress == "::")
+                    continue;
+                if (ipToName.TryGetValue(c.LocalAddress, out var nicName))
                 {
-                    if (addr.Address.ToString() == localIp)
-                        return nic.Name;
+                    if (!nicName.Equals("Loopback", StringComparison.OrdinalIgnoreCase))
+                        return nicName; // real NIC wins immediately!
+                    fallback = "Loopback";
                 }
             }
+            return fallback;
         }
-        catch { }
-        return string.Empty;
+        catch { return string.Empty; }
+    }
+
+    /// <summary>
+    /// Queries the Service Control Manager to find which Windows services
+    /// are hosted by the given svchost PID. Returns a short description.
+    /// Result is cached so SCM is only queried once per PID.
+    /// </summary>
+    private string GetSvchostLabel(int pid)
+    {
+        if (_svchostCache.TryGetValue(pid, out var cached)) return cached;
+
+        string label = "System Host";
+        try
+        {
+            // P/Invoke approach: enumerate services and match by PID
+            // Uses EnumServicesStatusEx to avoid WMI overhead
+            var serviceNames = new System.Collections.Generic.List<string>();
+
+            var allServices = System.ServiceProcess.ServiceController.GetServices();
+            foreach (var svc in allServices)
+            {
+                try
+                {
+                    // Get the PID of this service
+                    int svcPid = GetServicePid(svc.ServiceName);
+                    if (svcPid == pid)
+                        serviceNames.Add(svc.DisplayName);
+                }
+                catch { }
+                finally { svc.Dispose(); }
+            }
+
+            if (serviceNames.Count > 0)
+            {
+                // Shorten long lists
+                if (serviceNames.Count <= 2)
+                    label = string.Join(", ", serviceNames);
+                else
+                    label = $"{serviceNames[0]}, {serviceNames[1]} +{serviceNames.Count - 2} more";
+            }
+            else
+            {
+                label = $"PID {pid}";
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[svchost] Label error for PID {pid}: {ex.Message}");
+            label = $"PID {pid}";
+        }
+
+        _svchostCache[pid] = label;
+        return label;
+    }
+
+    // Critical Windows service names that must not be blocked
+    private static readonly System.Collections.Generic.HashSet<string> _criticalServiceNames =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            "DNS Client", "DHCP Client", "Network Location Awareness",
+            "Network Store Interface Service", "Windows Connection Manager",
+            "Network Connectivity Assistant", "IP Helper",
+            "Windows Firewall", "Base Filtering Engine",
+            "Remote Procedure Call (RPC)", "DCOM Server Process Launcher",
+            "Windows Management Instrumentation", "Cryptographic Services",
+            "Windows Update", "Security Center"
+        };
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool QueryServiceStatusEx(
+        IntPtr hService, int InfoLevel, IntPtr lpBuffer, uint cbBufSize, out uint pcbBytesNeeded);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenService(
+        IntPtr hSCManager, string lpServiceName, uint dwDesiredAccess);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool CloseServiceHandle(IntPtr hSCObject);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenSCManager(
+        string? lpMachineName, string? lpDatabaseName, uint dwDesiredAccess);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct SERVICE_STATUS_PROCESS
+    {
+        public uint dwServiceType;
+        public uint dwCurrentState;
+        public uint dwControlsAccepted;
+        public uint dwWin32ExitCode;
+        public uint dwServiceSpecificExitCode;
+        public uint dwCheckPoint;
+        public uint dwWaitHint;
+        public uint dwProcessId;
+        public uint dwServiceFlags;
+    }
+
+    private static int GetServicePid(string serviceName)
+    {
+        const uint SC_MANAGER_CONNECT = 0x0001;
+        const uint SERVICE_QUERY_STATUS = 0x0004;
+        const int SC_STATUS_PROCESS_INFO = 0;
+
+        IntPtr scm = OpenSCManager(null, null, SC_MANAGER_CONNECT);
+        if (scm == IntPtr.Zero) return -1;
+        try
+        {
+            IntPtr svcHandle = OpenService(scm, serviceName, SERVICE_QUERY_STATUS);
+            if (svcHandle == IntPtr.Zero) return -1;
+            try
+            {
+                uint needed = 0;
+                int size = System.Runtime.InteropServices.Marshal.SizeOf<SERVICE_STATUS_PROCESS>();
+                IntPtr buf = System.Runtime.InteropServices.Marshal.AllocHGlobal(size);
+                try
+                {
+                    if (QueryServiceStatusEx(svcHandle, SC_STATUS_PROCESS_INFO, buf, (uint)size, out needed))
+                    {
+                        var status = System.Runtime.InteropServices.Marshal.PtrToStructure<SERVICE_STATUS_PROCESS>(buf);
+                        return (int)status.dwProcessId;
+                    }
+                    return -1;
+                }
+                finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(buf); }
+            }
+            finally { CloseServiceHandle(svcHandle); }
+        }
+        finally { CloseServiceHandle(scm); }
     }
 
     private string ClassifyApp(int pid)

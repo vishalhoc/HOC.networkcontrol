@@ -142,13 +142,27 @@
                         <Border Grid.Row="0" Padding="14,10"
                                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
                             <Grid>
-                                <TextBlock Text="Windows VPN Profiles" FontSize="13" FontWeight="SemiBold"/>
-                                <Button HorizontalAlignment="Right" Padding="8,4" Click="OnLoadProfiles">
-                                    <StackPanel Orientation="Horizontal" Spacing="5">
-                                        <FontIcon Glyph="&#xE72C;" FontSize="11"/>
-                                        <TextBlock Text="Load Profiles" FontSize="11"/>
-                                    </StackPanel>
-                                </Button>
+                                <TextBlock Text="Windows VPN Profiles" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
+                                    <Button Padding="8,4" Click="OnImportProfileClicked">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <FontIcon Glyph="&#xE8B5;" FontSize="11"/>
+                                            <TextBlock Text="Import" FontSize="11"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Padding="8,4" Click="OnExportProfileClicked">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <FontIcon Glyph="&#xEDE1;" FontSize="11"/>
+                                            <TextBlock Text="Export" FontSize="11"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Padding="8,4" Click="OnLoadProfiles">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <FontIcon Glyph="&#xE72C;" FontSize="11"/>
+                                            <TextBlock Text="Load Profiles" FontSize="11"/>
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
                             </Grid>
                         </Border>
                         <ListView x:Name="VpnProfileList" Grid.Row="1" MinHeight="200" SelectionMode="Single"

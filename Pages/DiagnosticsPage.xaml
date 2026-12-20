@@ -126,10 +126,10 @@
                             <TextBlock Text="Max Hops" FontSize="11" Foreground="Gray"/>
                             <NumberBox x:Name="TraceHops" Value="30" Minimum="5" Maximum="64" SpinButtonPlacementMode="Inline"/>
                         </StackPanel>
-                        <Button HorizontalAlignment="Stretch" Click="OnRunTrace">
+                        <Button x:Name="TraceBtn" HorizontalAlignment="Stretch" Click="OnRunTrace">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <FontIcon Glyph="&#xE768;" FontSize="13"/>
-                                <TextBlock Text="Run Traceroute"/>
+                                <TextBlock x:Name="TraceBtnText" Text="Run Traceroute"/>
                             </StackPanel>
                         </Button>
                     </StackPanel>
@@ -155,10 +155,10 @@
                             <ComboBoxItem Content="PTR (Reverse)"/>
                         </ComboBox>
                         <TextBox x:Name="CustomDnsServer" PlaceholderText="Custom DNS (optional)" Header="DNS Server"/>
-                        <Button HorizontalAlignment="Stretch" Click="OnRunNslookup">
+                        <Button x:Name="NslookupBtn" HorizontalAlignment="Stretch" Click="OnRunNslookup">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <FontIcon Glyph="&#xE768;" FontSize="13"/>
-                                <TextBlock Text="Lookup"/>
+                                <TextBlock x:Name="NslookupBtnText" Text="Lookup"/>
                             </StackPanel>
                         </Button>
                     </StackPanel>
@@ -174,10 +174,10 @@
                             <TextBlock Text="Port Check" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
                         </StackPanel>
                         <NumberBox x:Name="PortNumber" Header="Port" Value="80" Minimum="1" Maximum="65535" SpinButtonPlacementMode="Inline"/>
-                        <Button HorizontalAlignment="Stretch" Click="OnRunPortCheck">
+                        <Button x:Name="PortBtn" HorizontalAlignment="Stretch" Click="OnRunPortCheck">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <FontIcon Glyph="&#xE768;" FontSize="13"/>
-                                <TextBlock Text="Check Port"/>
+                                <TextBlock x:Name="PortBtnText" Text="Check Port"/>
                             </StackPanel>
                         </Button>
                     </StackPanel>
@@ -239,13 +239,14 @@
                         BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
                     <ScrollViewer x:Name="OutputScroller" VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Auto">
-                        <TextBlock x:Name="OutputText"
+                        <RichTextBlock x:Name="OutputBox"
                                    FontFamily="Cascadia Code, Consolas, Courier New"
                                    FontSize="12.5"
                                    TextWrapping="Wrap"
                                    IsTextSelectionEnabled="True"
-                                   Padding="16,14"
-                                   Text="Ready. Select a tool and click Run."/>
+                                   Padding="16,14">
+                            <Paragraph><Run Text="Ready. Select a tool and click Run."/></Paragraph>
+                        </RichTextBlock>
                     </ScrollViewer>
                 </Border>
 

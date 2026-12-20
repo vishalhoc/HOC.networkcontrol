@@ -21,6 +21,7 @@ public sealed partial class ConnectionManagerPage : Page
 
     // Search debounce timer
     private readonly DispatcherTimer _searchDebounce = new() { Interval = TimeSpan.FromMilliseconds(300) };
+    private bool _debounceSubscribed;
 
     // Temp block timers
     private readonly System.Collections.Generic.Dictionary<int, DispatcherTimer> _tempBlockTimers = new();
@@ -33,40 +34,58 @@ public sealed partial class ConnectionManagerPage : Page
     private HistoryLogWindow? _historyLogWindow;
     private RuleManagerWindow? _ruleManagerWindow;
 
+    private System.Threading.CancellationTokenSource? _undoToastCts;
+
     private bool _allSelected;
 
     public ConnectionManagerPage()
     {
         this.InitializeComponent();
+    }
 
-        _searchDebounce.Tick += (s, e) =>
-        {
-            _searchDebounce.Stop();
+    private void OnSearchDebounceTick(object? s, object e)
+    {
+        _searchDebounce.Stop();
+        if (ViewModel != null && SearchBox != null)
             ViewModel.SearchText = SearchBox.Text;
-        };
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        if (!_debounceSubscribed)
+        {
+            _searchDebounce.Tick += OnSearchDebounceTick;
+            _debounceSubscribed = true;
+        }
         if (e.Parameter is MainViewModel vm)
         {
             ViewModel = vm;
             // UX#1: subscribe to watch for empty state
             ViewModel.FilteredProcesses.CollectionChanged += OnFilteredProcessesChanged;
             UpdateEmptyState();
+            UpdateChipHighlight(ViewModel.SelectedFilter);
         }
         BlockedConnectionStore.ConnectionBlockChanged += OnExternalBlockChanged;
 
         // UX#2: show skeleton until first batch of data arrives
         if (SkeletonPanel != null && (ViewModel == null || ViewModel.FilteredProcesses.Count == 0))
+        {
             SkeletonPanel.Visibility = Visibility.Visible;
+            ShimmerAnim.Begin();
+        }
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
         BlockedConnectionStore.ConnectionBlockChanged -= OnExternalBlockChanged;
+        _searchDebounce.Stop();
+        if (_debounceSubscribed)
+        {
+            _searchDebounce.Tick -= OnSearchDebounceTick;
+            _debounceSubscribed = false;
+        }
         // UX#1: unsubscribe so GC can collect without holding page alive
         if (ViewModel != null)
             ViewModel.FilteredProcesses.CollectionChanged -= OnFilteredProcessesChanged;
@@ -89,7 +108,10 @@ public sealed partial class ConnectionManagerPage : Page
 
         // UX#2: hide skeleton as soon as any process data arrives
         if (!isEmpty && SkeletonPanel != null)
+        {
             SkeletonPanel.Visibility = Visibility.Collapsed;
+            ShimmerAnim.Stop();
+        }
 
         EmptyState.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
         if (isEmpty && !string.IsNullOrWhiteSpace(ViewModel.SearchText))
@@ -187,14 +209,38 @@ public sealed partial class ConnectionManagerPage : Page
 
         var chips = new[] {
             (ChipAll,        "All"),
+            (ChipActive,     "Active Speed"),
+            (ChipInternet,   "Internet Only"),
+            (ChipLocal,      "Local Only"),
             (ChipBlocked,    "Blocked Only"),
             (ChipPhantom,    "Phantom (Offline)"),
             (ChipSystem,     "Windows System"),
             (ChipThirdParty, "Third-Party App"),
+            (ChipSuspicious, "Suspicious"),
         };
 
         foreach (var (chip, tag) in chips)
+        {
+            if (chip == null) continue;
             chip.Style = tag == activeFilter ? accent : def;
+            chip.Opacity = tag == activeFilter ? 1.0 : 0.72;
+        }
+    }
+
+    private void OnOpenFirewallNav(object sender, RoutedEventArgs e)
+    {
+        if (App.MainWindow is MainWindow mw) mw.NavigateTo("Firewall");
+    }
+
+    private void OnOpenWfpNav(object sender, RoutedEventArgs e)
+    {
+        if (App.MainWindow is MainWindow mw) mw.NavigateTo("WfpFilters");
+    }
+
+    private void OnDataLimitBadgeClicked(object sender, RoutedEventArgs e)
+    {
+        if (App.MainWindow is MainWindow mw)
+            mw.NavigateTo("Settings");
     }
 
     // ── Reset Data ────────────────────────────────────────────────────────────
@@ -203,15 +249,34 @@ public sealed partial class ConnectionManagerPage : Page
     // ── Export CSV ───────────────────────────────────────────────────────────
     private async void OnExportCsvClicked(object sender, RoutedEventArgs e)
     {
-        var (ok, result) = ViewModel.ExportToCsv();
-        var dialog = new ContentDialog
+        try
         {
-            Title           = ok ? "Export Complete" : "Export Failed",
-            Content         = ok ? $"Saved to:\n{result}" : result,
-            CloseButtonText = "OK",
-            XamlRoot        = this.XamlRoot
-        };
-        await dialog.ShowAsync();
+            var picker = new Windows.Storage.Pickers.FileSavePicker();
+            picker.SuggestedFileName = $"WinNetControl_Export_{DateTime.Now:yyyyMMdd_HHmmss}";
+            picker.FileTypeChoices.Add("CSV File", new System.Collections.Generic.List<string> { ".csv" });
+            picker.SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.Desktop;
+            WinRT.Interop.InitializeWithWindow.Initialize(picker,
+                WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
+            var file = await picker.PickSaveFileAsync();
+            if (file == null) return;
+
+            // Build CSV content
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("Process,PID,Upload KB/s,Download KB/s,Total Data MB,Blocked,Connections,Path");
+            foreach (var p in ViewModel.FilteredProcesses)
+            {
+                sb.AppendLine($"\"{p.ProcessName}\",{p.ProcessId},{p.UploadSpeed:F1},{p.DownloadSpeed:F1}," +
+                              $"{p.TotalDataUsed / 1048576.0:F2}," +
+                              $"{p.IsBlocked},{p.ConnectionCount},\"{p.ProcessPath}\"");
+            }
+            await Windows.Storage.FileIO.WriteTextAsync(file, sb.ToString());
+            if (App.MainWindow is MainWindow mw)
+                mw.ShowToast("Export Complete", $"Saved to {file.Name}");
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Export] {ex.Message}");
+        }
     }
 
     // ── Global Speed Widget ────────────────────────────────────────────────────
@@ -253,13 +318,17 @@ public sealed partial class ConnectionManagerPage : Page
     {
         if (sender is ToggleSwitch ts && ts.DataContext is ProcessNetworkInfo process)
         {
+            // Guard against WinUI ToggleSwitch.Toggled firing during binding/container
+            // materialization (scrolling, filtering, or initial load) — only act when
+            // the switch state actually differs from the persisted blocked state.
+            bool persistedBlocked = ViewModel.CurrentConfig.BlockedApps.Contains(process.ProcessName);
+            if (ts.IsOn == persistedBlocked) return;
+
             ViewModel.ToggleBlock(process);
 
-            // UX#23: show undo toast only when BLOCKING (not unblocking)
+            // Emit exactly ONE alert (bell history + native Windows notification).
             if (process.IsBlocked)
             {
-                ShowUndoBlockToast(process);
-                // UX#12: persist in alerts center
                 App.MainWindow?.AddAlert(
                     "App Blocked",
                     $"{process.ProcessName} is now blocked from network access.",
@@ -273,44 +342,6 @@ public sealed partial class ConnectionManagerPage : Page
                     "\uE785", "#10B981");
             }
         }
-    }
-
-    // UX#23: Undo toast — 5-second window to reverse a block action
-    private async void ShowUndoBlockToast(ProcessNetworkInfo process)
-    {
-        var mw = App.MainWindow;
-        if (mw == null) return;
-
-        // Build an "Undo" button to attach as the InfoBar action
-        var undoBtn = new Button
-        {
-            Content = "Undo",
-            Style   = (Style)Application.Current.Resources["AccentButtonStyle"]
-        };
-
-        mw.AppToastBar.ActionButton = undoBtn;
-        mw.AppToastBar.Severity     = Microsoft.UI.Xaml.Controls.InfoBarSeverity.Warning;
-        mw.AppToastBar.Title        = "App Blocked";
-        mw.AppToastBar.Message      = $"{process.ProcessName} is now blocked.";
-        mw.AppToastBar.IsOpen       = true;
-
-        bool undone = false;
-        void OnUndo(object s, RoutedEventArgs _)
-        {
-            undone = true;
-            process.IsBlocked = false;
-            ViewModel.ToggleBlock(process);
-            mw.AppToastBar.IsOpen = false;
-            App.MainWindow?.ShowToast("Undo", $"{process.ProcessName} unblocked.", "info");
-        }
-        undoBtn.Click += OnUndo;
-
-        await System.Threading.Tasks.Task.Delay(5000);
-
-        undoBtn.Click -= OnUndo;
-        if (!undone && mw.AppToastBar.IsOpen)
-            mw.AppToastBar.IsOpen = false;
-        mw.AppToastBar.ActionButton = null;
     }
 
     // ── Block Inbound / Outbound (per-process) ────────────────────────────────
@@ -380,6 +411,17 @@ public sealed partial class ConnectionManagerPage : Page
             if (process.IsHttpCaptureEnabled)
             {
                 var w = new HttpInspectorWindow(ViewModel, process.ProcessId, process.ProcessName);
+                var settings = Windows.Storage.ApplicationData.Current.LocalSettings;
+                if (settings.Values["HttpWindowX"] is double x && settings.Values["HttpWindowY"] is double y)
+                {
+                    w.AppWindow.Move(new Windows.Graphics.PointInt32((int)x, (int)y));
+                }
+                w.Closed += (_, _) =>
+                {
+                    var pos = w.AppWindow.Position;
+                    settings.Values["HttpWindowX"] = (double)pos.X;
+                    settings.Values["HttpWindowY"] = (double)pos.Y;
+                };
                 w.Activate();
             }
         }
@@ -389,6 +431,17 @@ public sealed partial class ConnectionManagerPage : Page
     private void OnHttpInspectorClicked(object sender, RoutedEventArgs e)
     {
         var w = new HttpInspectorWindow(ViewModel);
+        var settings = Windows.Storage.ApplicationData.Current.LocalSettings;
+        if (settings.Values["HttpWindowX"] is double x && settings.Values["HttpWindowY"] is double y)
+        {
+            w.AppWindow.Move(new Windows.Graphics.PointInt32((int)x, (int)y));
+        }
+        w.Closed += (_, _) =>
+        {
+            var pos = w.AppWindow.Position;
+            settings.Values["HttpWindowX"] = (double)pos.X;
+            settings.Values["HttpWindowY"] = (double)pos.Y;
+        };
         w.Activate();
     }
 
@@ -410,7 +463,11 @@ public sealed partial class ConnectionManagerPage : Page
     {
         if (_adapterWindow != null)
         {
-            try { _adapterWindow.Activate(); return; } catch { }
+            try { _adapterWindow.Activate(); return; }
+            catch (Exception)
+            {
+                _adapterWindow = null;
+            }
         }
         _adapterWindow = new AdapterManagerWindow();
         _adapterWindow.Closed += (_, __) => _adapterWindow = null;
@@ -422,7 +479,11 @@ public sealed partial class ConnectionManagerPage : Page
     {
         if (_netToolsWindow != null)
         {
-            try { _netToolsWindow.Activate(); return; } catch { }
+            try { _netToolsWindow.Activate(); return; }
+            catch (Exception)
+            {
+                _netToolsWindow = null;
+            }
         }
         _netToolsWindow = new NetworkToolsWindow();
         _netToolsWindow.Closed += (_, __) => _netToolsWindow = null;
@@ -464,30 +525,103 @@ public sealed partial class ConnectionManagerPage : Page
 
     private void OnBulkBlock(object sender, RoutedEventArgs e)
     {
-        // Bug#1 fix: do NOT pre-set IsBlocked — let ToggleBlock own the state transition
-        var targets = ViewModel.FilteredProcesses.Where(p => p.IsSelected && !p.IsBlocked).ToList();
-        if (targets.Count == 0) return;
-        foreach (var p in targets)
-            ViewModel.ToggleBlock(p);   // ToggleBlock sets IsBlocked internally
-        App.MainWindow?.ShowToast("Bulk Block", $"Blocked {targets.Count} process(es).", "success");
-        App.MainWindow?.AddAlert(
-            "Bulk Block",
-            $"{targets.Count} process(es) blocked from network access.",
-            "\uF140", "#EF4444");
+        var selected = ViewModel.FilteredProcesses.Where(p => p.IsSelected).ToList();
+        if (selected.Count == 0)
+        {
+            if (App.MainWindow is MainWindow m) m.ShowToast("No Apps Selected", "Check the boxes next to the apps you want to block first.");
+            return;
+        }
+        int count = 0;
+        foreach (var p in selected)
+        {
+            if (!p.IsBlocked) { ViewModel.ToggleBlock(p); count++; }
+        }
+        // Show feedback
+        if (App.MainWindow is MainWindow mw)
+            mw.ShowToast($"Blocked {count} app{(count == 1 ? "" : "s")}", $"{string.Join(", ", selected.Take(3).Select(p => p.ProcessName))}{(selected.Count > 3 ? "..." : "")}");
     }
 
     private void OnBulkUnblock(object sender, RoutedEventArgs e)
     {
-        // Bug#2 fix: do NOT pre-set IsBlocked — let ToggleBlock own the state transition
-        var targets = ViewModel.FilteredProcesses.Where(p => p.IsSelected && p.IsBlocked).ToList();
-        if (targets.Count == 0) return;
-        foreach (var p in targets)
-            ViewModel.ToggleBlock(p);   // ToggleBlock sets IsBlocked internally
-        App.MainWindow?.ShowToast("Bulk Unblock", $"Unblocked {targets.Count} process(es).", "info");
-        App.MainWindow?.AddAlert(
-            "Bulk Unblock",
-            $"{targets.Count} process(es) restored network access.",
-            "\uE785", "#10B981");
+        var selected = ViewModel.FilteredProcesses.Where(p => p.IsSelected).ToList();
+        if (selected.Count == 0)
+        {
+            if (App.MainWindow is MainWindow m) m.ShowToast("No Apps Selected", "Check the boxes next to the apps you want to unblock first.");
+            return;
+        }
+        int count = 0;
+        foreach (var p in selected)
+        {
+            if (p.IsBlocked) { ViewModel.ToggleBlock(p); count++; }
+        }
+        // Show feedback
+        if (App.MainWindow is MainWindow mw)
+            mw.ShowToast($"Unblocked {count} app{(count == 1 ? "" : "s")}", $"{string.Join(", ", selected.Take(3).Select(p => p.ProcessName))}{(selected.Count > 3 ? "..." : "")}");
+    }
+
+    private async void OnEmergencyLockdown(object sender, RoutedEventArgs e)
+    {
+        var confirm = new ContentDialog
+        {
+            Title = "⚠ Emergency Lockdown",
+            Content = "This will block ALL apps that are not pinned or trusted.\nYour internet will be cut for all unpinned apps.",
+            PrimaryButtonText = "Lockdown Now",
+            CloseButtonText = "Cancel",
+            XamlRoot = this.XamlRoot
+        };
+        if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+        
+        int blocked = 0;
+        foreach (var p in ViewModel.FilteredProcesses)
+        {
+            if (!p.IsPinned && !p.IsTrusted && !p.IsBlocked)
+            {
+                ViewModel.ToggleBlock(p);
+                blocked++;
+            }
+        }
+        if (App.MainWindow is MainWindow mw)
+            mw.ShowToast("Lockdown Active", $"Blocked {blocked} apps. Only pinned/trusted apps have network access.");
+    }
+
+    // ── Block New mode handlers ────────────────────────────────────────────────
+    private void OnBlockNewModeAll(object sender, RoutedEventArgs e)
+    {
+        ViewModel.BlockNewApps = true;
+        ViewModel.BlockNewAppsMode = "All";
+        if (App.MainWindow is MainWindow mw)
+            mw.ShowToast("Block New: All Apps", "All new apps (except system-critical) will be blocked automatically.");
+    }
+
+    private void OnBlockNewModeThirdParty(object sender, RoutedEventArgs e)
+    {
+        ViewModel.BlockNewApps = true;
+        ViewModel.BlockNewAppsMode = "Third-Party Only";
+        if (App.MainWindow is MainWindow mw)
+            mw.ShowToast("Block New: 3rd-Party Only", "Only new third-party apps will be blocked. Windows services are allowed.");
+    }
+
+    private void OnBlockNewModeWinServices(object sender, RoutedEventArgs e)
+    {
+        ViewModel.BlockNewApps = true;
+        ViewModel.BlockNewAppsMode = "Windows Services";
+        if (App.MainWindow is MainWindow mw)
+            mw.ShowToast("Block New: Windows Services", "New Windows Services will be blocked. Third-party apps are allowed.");
+    }
+
+    private void OnBlockNewModeWinApps(object sender, RoutedEventArgs e)
+    {
+        ViewModel.BlockNewApps = true;
+        ViewModel.BlockNewAppsMode = "Windows Apps";
+        if (App.MainWindow is MainWindow mw)
+            mw.ShowToast("Block New: Windows Apps", "New Windows Store apps will be blocked.");
+    }
+
+    private void OnBlockNewOff(object sender, RoutedEventArgs e)
+    {
+        ViewModel.BlockNewApps = false;
+        if (App.MainWindow is MainWindow mw)
+            mw.ShowToast("Block New: Off", "New apps will no longer be auto-blocked.");
     }
 
     // ── Process Right-Click Context Menu ─────────────────────────────────────
@@ -533,6 +667,22 @@ public sealed partial class ConnectionManagerPage : Page
         }
     }
 
+    private void OnCtxCopyAllConnections(object sender, RoutedEventArgs e)
+    {
+        if (_ctxProcess == null) return;
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"Connections for {_ctxProcess.ProcessName} (PID {_ctxProcess.ProcessId}):");
+        foreach (var conn in _ctxProcess.Connections)
+        {
+            sb.AppendLine($"  {conn.Protocol,-4} {conn.LocalAddress}:{conn.LocalPort} → {conn.RemoteAddress}:{conn.RemotePort} [{conn.State}]");
+        }
+        var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        dp.SetText(sb.ToString());
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+        if (App.MainWindow is MainWindow mw)
+            mw.ShowToast("Copied", $"{_ctxProcess.Connections.Count} connections copied to clipboard.");
+    }
+
     private async void OnCtxQosHigh(object sender, RoutedEventArgs e)
         => await SetProcessQosAsync(QosPolicyService.HighPriorityDscp);
 
@@ -561,12 +711,28 @@ public sealed partial class ConnectionManagerPage : Page
 
     private void OnCtxBlock(object sender, RoutedEventArgs e)
     {
-        if (_ctxProcess != null) { _ctxProcess.IsBlocked = true; ViewModel.ToggleBlock(_ctxProcess); }
+        if (_ctxProcess == null) return;
+        if (!_ctxProcess.IsBlocked)   // only block if not already blocked
+            ViewModel.ToggleBlock(_ctxProcess);
     }
 
     private void OnCtxUnblock(object sender, RoutedEventArgs e)
     {
-        if (_ctxProcess != null) { _ctxProcess.IsBlocked = false; ViewModel.ToggleBlock(_ctxProcess); }
+        if (_ctxProcess == null) return;
+        if (_ctxProcess.IsBlocked)    // only unblock if currently blocked
+            ViewModel.ToggleBlock(_ctxProcess);
+    }
+
+    private void OnCtxTrust(object sender, RoutedEventArgs e)
+    {
+        if (_ctxProcess == null) return;
+        ViewModel.ToggleTrust(_ctxProcess);
+        bool nowTrusted = _ctxProcess.IsTrusted;
+        if (App.MainWindow is MainWindow mw)
+            mw.ShowToast(nowTrusted ? "App Trusted" : "Trust Removed",
+                nowTrusted 
+                    ? $"{_ctxProcess.ProcessName} will skip suspicious warnings."
+                    : $"{_ctxProcess.ProcessName} is no longer trusted.");
     }
 
     private void OnCtxOpenFirewall(object sender, RoutedEventArgs e) => ViewModel.OpenWindowsFirewall();
@@ -602,8 +768,8 @@ public sealed partial class ConnectionManagerPage : Page
         if (_ctxProcess == null) return;
         var dialog = new AppDetailDialog(
             _ctxProcess,
-            blockCallback:   p => { p.IsBlocked = true;  ViewModel.ToggleBlock(p); },
-            unblockCallback: p => { p.IsBlocked = false; ViewModel.ToggleBlock(p); })
+            blockCallback:   p => { ViewModel.ToggleBlock(p); },
+            unblockCallback: p => { ViewModel.ToggleBlock(p); })
         {
             XamlRoot = this.XamlRoot
         };
@@ -614,10 +780,14 @@ public sealed partial class ConnectionManagerPage : Page
     private async void OnCtxBlockInHosts(object sender, RoutedEventArgs e)
     {
         if (_ctxProcess == null) return;
+        string hostDefault = _ctxProcess.Connections
+            .Where(c => !string.IsNullOrEmpty(c.RemoteAddress) && c.RemoteAddress != "*" && c.RemoteAddress != "0.0.0.0")
+            .Select(c => c.RemoteAddress)
+            .FirstOrDefault() ?? _ctxProcess.ProcessName.ToLowerInvariant();
         var hostBox = new TextBox
         {
-            Text            = _ctxProcess.ProcessName.ToLowerInvariant(),
-            PlaceholderText = "hostname to block in hosts file"
+            Text            = hostDefault,
+            PlaceholderText = "hostname or IP to block in hosts file"
         };
         var dialog = new ContentDialog
         {
@@ -673,14 +843,13 @@ public sealed partial class ConnectionManagerPage : Page
             old.Stop();
             _tempBlockTimers.Remove(process.ProcessId);
         }
-        if (!process.IsBlocked) { process.IsBlocked = true; ViewModel.ToggleBlock(process); }
+        if (!process.IsBlocked) { ViewModel.ToggleBlock(process); }
 
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(minutes) };
         timer.Tick += (_, __) =>
         {
             timer.Stop();
             _tempBlockTimers.Remove(process.ProcessId);
-            process.IsBlocked = false;
             ViewModel.ToggleBlock(process);
         };
         _tempBlockTimers[process.ProcessId] = timer;
@@ -777,7 +946,32 @@ public sealed partial class ConnectionManagerPage : Page
     private void OnCtxNetworkMap(object sender, RoutedEventArgs e)
     {
         if (_ctxProcess == null) return;
-        new NetworkMapWindow(_ctxProcess).Activate();
+        try
+        {
+            var w = new NetworkMapWindow(_ctxProcess);
+            try
+            {
+                var settings = Windows.Storage.ApplicationData.Current.LocalSettings;
+                if (settings.Values["MapWindowX"] is double x && settings.Values["MapWindowY"] is double y)
+                    w.AppWindow.Move(new Windows.Graphics.PointInt32((int)x, (int)y));
+                w.Closed += (_, _) =>
+                {
+                    try
+                    {
+                        var pos = w.AppWindow.Position;
+                        settings.Values["MapWindowX"] = (double)pos.X;
+                        settings.Values["MapWindowY"] = (double)pos.Y;
+                    }
+                    catch { }
+                };
+            }
+            catch { /* unpackaged — skip position save/restore */ }
+            w.Activate();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[NetworkMap] Failed to open: {ex.Message}");
+        }
     }
 
     // ── History Log ───────────────────────────────────────────────────────────
@@ -981,5 +1175,55 @@ public sealed partial class ConnectionManagerPage : Page
         }
 
         await ViewModel.CheckVirusTotalAsync(process);
+    }
+
+    private void OnSparklineTapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not ProcessNetworkInfo proc) return;
+        
+        var flyout = (Flyout)Resources["BandwidthChartFlyout"];
+        
+        var content = (StackPanel)flyout.Content;
+        var chartTitle = (TextBlock)content.Children[0];
+        var chartGrid  = (Grid)content.Children[1];
+        var legend     = (StackPanel)content.Children[2];
+        
+        var combinedPoly = (Microsoft.UI.Xaml.Shapes.Polyline)chartGrid.Children[0];
+        var combinedLegend = (TextBlock)((StackPanel)legend.Children[0]).Children[1];
+        var peakLabel    = (TextBlock)legend.Children[1];
+        
+        chartTitle.Text = $"{proc.ProcessName} — Bandwidth History";
+        
+        const double chartW = 360.0;
+        const double chartH = 110.0;
+        
+        var combinedPoints = new Microsoft.UI.Xaml.Media.PointCollection();
+        
+        var history = proc.SpeedHistory?.ToList() ?? new System.Collections.Generic.List<double>();
+        if (history.Count < 2) { history = System.Linq.Enumerable.Repeat(0.0, 30).ToList(); }
+        
+        double maxVal = Math.Max(history.Max(), 1.0);
+        int count = history.Count;
+        
+        for (int i = 0; i < count; i++)
+        {
+            double x = i / (double)(count - 1) * chartW;
+            double y = chartH - (history[i] / maxVal * chartH);
+            combinedPoints.Add(new Windows.Foundation.Point(x, y));
+        }
+        
+        combinedPoly.Points = combinedPoints;
+        
+        double peakKbps = history.Max();
+        string peakStr  = peakKbps >= 1024 ? $"{peakKbps / 1024.0:F1} MB/s" : $"{peakKbps:F0} KB/s";
+        
+        double curComb = proc.UploadSpeed + proc.DownloadSpeed;
+        string combStr = curComb >= 1024 ? $"{curComb / 1024.0:F1} MB/s" : $"{curComb:F0} KB/s";
+        
+        combinedLegend.Text = $"↕ {combStr}";
+        peakLabel.Text      = $"Peak: {peakStr}";
+        
+        flyout.ShowAt((FrameworkElement)sender);
+        e.Handled = true;
     }
 }

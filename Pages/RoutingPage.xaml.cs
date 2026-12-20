@@ -209,9 +209,7 @@ public sealed partial class RoutingPage : Page
     {
         try
         {
-            (bool ok, _) = exe.Equals("netsh", StringComparison.OrdinalIgnoreCase)
-                ? ElevatedRunner.RunNetsh(args)
-                : ElevatedRunner.RunPowerShell(args);
+            var (ok, _) = ElevatedRunner.RunExecutable(exe, args);
             return ok;
         }
         catch { return false; }

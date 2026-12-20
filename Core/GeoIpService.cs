@@ -97,7 +97,7 @@ public static class GeoIpService
         }
         catch { /* swallow — geo-IP is best-effort */ }
 
-        _cache[ip] = "";
+        _cache.TryRemove(ip, out _);
         return "";
     }
 

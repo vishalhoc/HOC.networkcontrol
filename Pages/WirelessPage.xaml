@@ -146,14 +146,20 @@
                                 <ProgressRing x:Name="ScanRing" IsActive="False" Width="16" Height="16"
                                               VerticalAlignment="Center" Visibility="Collapsed"/>
                             </StackPanel>
-                            <Button HorizontalAlignment="Right" Padding="10,5"
-                                    Click="OnScanNetworks" VerticalAlignment="Center"
-                                    Style="{ThemeResource AccentButtonStyle}">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon Glyph="&#xE72C;" FontSize="11"/>
-                                    <TextBlock Text="Scan Nearby" FontSize="11"/>
-                                </StackPanel>
-                            </Button>
+                            <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Button x:Name="ConnectBtn" Padding="10,5" Click="OnConnectClicked">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xEC3B;" FontSize="11"/>
+                                        <TextBlock Text="Connect" FontSize="11"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button Padding="10,5" Click="OnScanNetworks" Style="{ThemeResource AccentButtonStyle}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE72C;" FontSize="11"/>
+                                        <TextBlock Text="Scan Nearby" FontSize="11"/>
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
                         </Grid>
 
                         <Grid ColumnSpacing="12">
@@ -174,7 +180,7 @@
                         </Grid>
                         <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}"/>
 
-                        <ListView x:Name="NetworkList" SelectionMode="None" MaxHeight="350">
+                        <ListView x:Name="NetworkList" SelectionMode="Single" MaxHeight="350">
                             <ListView.ItemContainerStyle>
                                 <Style TargetType="ListViewItem">
                                     <Setter Property="Padding" Value="0,6"/>

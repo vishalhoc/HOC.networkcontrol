@@ -14,8 +14,28 @@ public partial class ProcessConnection : ObservableObject
     [ObservableProperty] public partial bool   IsBlocked     { get; set; }
     [ObservableProperty] public partial int             ProcessId      { get; set; }
     [ObservableProperty] public partial System.DateTime LastActiveTime { get; set; } = System.DateTime.Now;
-    [ObservableProperty] public partial bool             IsActive       { get; set; } = true;
     [ObservableProperty] public partial bool             IsPinned       { get; set; }
+
+    // IsActive: manual property so it notifies LastActiveText when toggled
+    private bool _isActive = true;
+    public bool IsActive
+    {
+        get => _isActive;
+        set
+        {
+            if (SetProperty(ref _isActive, value))
+                OnPropertyChanged(nameof(LastActiveText));
+        }
+    }
+
+    /// <summary>
+    /// The moment this connection disappeared from the OS socket table.
+    /// DateTime.MinValue means the connection is still (or was never explicitly) disconnected.
+    /// Set by OnConnectionsUpdated when a connection is no longer seen in the netstat snapshot.
+    /// Used by OnSpeedUpdated to enforce a grace-period before RemoveAt().
+    /// </summary>
+    public System.DateTime DisconnectedAt { get; set; } = System.DateTime.MinValue;
+
 
     // Direction-aware blocking
     [ObservableProperty] public partial bool   BlockInbound  { get; set; }
@@ -36,10 +56,34 @@ public partial class ProcessConnection : ObservableObject
     public  long   TotalDataUsed  { get => _totalDataUsed;  set => SetProperty(ref _totalDataUsed, value); }
 
     private double _uploadSpeed;
-    public  double UploadSpeed    { get => _uploadSpeed;    set => SetProperty(ref _uploadSpeed,   System.Math.Round(value, 1)); }
+    public  double UploadSpeed
+    {
+        get => _uploadSpeed;
+        set
+        {
+            double v = System.Math.Round(value, 1);
+            if (SetProperty(ref _uploadSpeed, v))
+            {
+                OnPropertyChanged(nameof(CombinedSpeed));
+                OnPropertyChanged(nameof(LastActiveText));
+            }
+        }
+    }
 
     private double _downloadSpeed;
-    public  double DownloadSpeed  { get => _downloadSpeed;  set => SetProperty(ref _downloadSpeed, System.Math.Round(value, 1)); }
+    public  double DownloadSpeed
+    {
+        get => _downloadSpeed;
+        set
+        {
+            double v = System.Math.Round(value, 1);
+            if (SetProperty(ref _downloadSpeed, v))
+            {
+                OnPropertyChanged(nameof(CombinedSpeed));
+                OnPropertyChanged(nameof(LastActiveText));
+            }
+        }
+    }
 
     public string LocalAddressPort  => $"{LocalAddress}:{LocalPort}";
     public string RemoteAddressPort => RemotePort > 0
@@ -48,6 +92,36 @@ public partial class ProcessConnection : ObservableObject
 
     // Human-readable direction badge text
     public string DirectionText => IsInbound ? "IN" : "OUT";
+
+    /// <summary>Combined live speed for sort ranking and display.</summary>
+    public double CombinedSpeed => UploadSpeed + DownloadSpeed;
+
+    /// <summary>
+    /// Human-readable "last active" label.
+    /// • "Active"         — traffic flowing right now
+    /// • "Closed Xs ago" — connection dropped from OS table, still in grace period
+    /// • "Xs ago"         — no ETW traffic but still in netstat snapshot
+    /// • "Xm/Xh ago"     — long-idle connection
+    /// </summary>
+    public string LastActiveText
+    {
+        get
+        {
+            // Explicitly disconnected: show closure age
+            if (DisconnectedAt != System.DateTime.MinValue)
+            {
+                double d = (System.DateTime.Now - DisconnectedAt).TotalSeconds;
+                if (d < 60)  return $"Closed {(int)d}s ago";
+                return $"Closed {(int)(d / 60)}m ago";
+            }
+            if (IsActive && CombinedSpeed > 0) return "Active";
+            double secs = (System.DateTime.Now - LastActiveTime).TotalSeconds;
+            if (secs < 5)   return "Active";
+            if (secs < 60)  return $"{(int)secs}s ago";
+            if (secs < 3600) return $"{(int)(secs / 60)}m ago";
+            return $"{(int)(secs / 3600)}h ago";
+        }
+    }
 
     /// <summary>Converts numeric TCP state codes to named strings (e.g. "5" → "ESTABLISHED").</summary>
     public string NormalizedState => State.Trim() switch
@@ -79,6 +153,61 @@ public partial class ProcessConnection : ObservableObject
             return false;
         }
     }
+
+    // ── Connection scope: Local vs Internet ──────────────────────────────────
+    /// <summary>
+    /// Returns true when the remote address is a private/link-local/loopback range,
+    /// meaning the connection stays within the local network (LAN/VPN/loopback).
+    /// Returns false for listening sockets with no remote address.
+    /// </summary>
+    public bool IsLocalConnection
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(RemoteAddress) ||
+                RemoteAddress == "0.0.0.0" || RemoteAddress == "::" || RemoteAddress == "*")
+                return false;   // listening — neither local nor internet
+
+            if (!System.Net.IPAddress.TryParse(RemoteAddress, out var ip)) return false;
+
+            byte[] b = ip.GetAddressBytes();
+            if (b.Length == 4)
+            {
+                if (b[0] == 127) return true;                                   // 127.x.x.x loopback
+                if (b[0] == 10)  return true;                                   // 10.x.x.x
+                if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;      // 172.16-31.x.x
+                if (b[0] == 192 && b[1] == 168) return true;                    // 192.168.x.x
+                if (b[0] == 169 && b[1] == 254) return true;                    // 169.254.x.x link-local
+            }
+            if (b.Length == 16)
+            {
+                if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast) return true;
+                if ((b[0] & 0xFE) == 0xFC) return true;                         // ULA fc00::/7
+                if (ip.Equals(System.Net.IPAddress.IPv6Loopback)) return true;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>True when the connection has a routable remote address (not local, not listening).</summary>
+    public bool IsInternetConnection
+        => !IsInbound && !IsLocalConnection
+           && !string.IsNullOrWhiteSpace(RemoteAddress)
+           && RemoteAddress != "0.0.0.0" && RemoteAddress != "::" && RemoteAddress != "*";
+
+    /// <summary>Short label shown as a scope badge: "LOCAL", "INTERNET", or "" for listeners.</summary>
+    public string ScopeLabel
+        => IsLocalConnection    ? "LOCAL"
+         : IsInternetConnection ? "INTERNET"
+         : "";
+
+    /// <summary>Badge background colour: blue=local, green=internet, transparent=listening.</summary>
+    public Microsoft.UI.Xaml.Media.SolidColorBrush ScopeBrush
+        => IsLocalConnection
+            ? new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(220,   0, 120, 212))
+            : IsInternetConnection
+                ? new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(220,  16, 124,  16))
+                : new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(  0,   0,   0,   0));
 }
 
 public partial class ProcessNetworkInfo : ObservableObject
@@ -121,9 +250,31 @@ public partial class ProcessNetworkInfo : ObservableObject
         _              => "Not Blocked"
     };
 
+    private string _uploadTier = "idle";
+    public string UploadTier
+    {
+        get => _uploadTier;
+        private set { if (_uploadTier != value) { _uploadTier = value; OnPropertyChanged(); } }
+    }
+
+    private string _downloadTier = "idle";
+    public string DownloadTier
+    {
+        get => _downloadTier;
+        private set { if (_downloadTier != value) { _downloadTier = value; OnPropertyChanged(); } }
+    }
+
+    private string GetSpeedTier(double speed)
+    {
+        if (speed >= 1024) return "high";
+        if (speed >= 100)  return "medium";
+        if (speed > 0)     return "low";
+        return "idle";
+    }
+
     // Dead-band: only fire PropertyChanged when speed changes by more than this threshold.
     // Prevents per-row re-renders for tiny fluctuations (e.g. 1.2 → 1.3 KB/s).
-    private const double SpeedDeadBandKbps = 2.0;
+    private const double SpeedDeadBandKbps = 0.5;
 
     private double _uploadSpeed;
     public  double UploadSpeed
@@ -135,11 +286,16 @@ public partial class ProcessNetworkInfo : ObservableObject
             if (System.Math.Abs(rounded - _uploadSpeed) >= SpeedDeadBandKbps || (rounded == 0 && _uploadSpeed != 0))
             {
                 if (SetProperty(ref _uploadSpeed, rounded))
+                {
+                    UploadTier = GetSpeedTier(rounded);
                     OnPropertyChanged(nameof(UploadSpeedRatio));
+                }
             }
             else
             {
-                _uploadSpeed = rounded; // update backing field silently (keeps sorting accurate)
+                _uploadSpeed = rounded;
+                UploadTier = GetSpeedTier(rounded);
+                OnPropertyChanged(nameof(UploadSpeedRatio)); // keep speed bar current even within dead band
             }
         }
     }
@@ -154,11 +310,16 @@ public partial class ProcessNetworkInfo : ObservableObject
             if (System.Math.Abs(rounded - _downloadSpeed) >= SpeedDeadBandKbps || (rounded == 0 && _downloadSpeed != 0))
             {
                 if (SetProperty(ref _downloadSpeed, rounded))
+                {
+                    DownloadTier = GetSpeedTier(rounded);
                     OnPropertyChanged(nameof(DownloadSpeedRatio));
+                }
             }
             else
             {
                 _downloadSpeed = rounded;
+                DownloadTier = GetSpeedTier(rounded);
+                OnPropertyChanged(nameof(DownloadSpeedRatio));
             }
         }
     }
@@ -215,6 +376,30 @@ public partial class ProcessNetworkInfo : ObservableObject
 
     private bool _isPinned;
     public  bool IsPinned { get => _isPinned; set => SetProperty(ref _isPinned, value); }
+
+    private bool _isTrusted;
+    public  bool IsTrusted { get => _isTrusted; set => SetProperty(ref _isTrusted, value); }
+
+    // ── System Critical flag ─────────────────────────────────────────────────────
+    // Set to true for processes that host essential Windows network services
+    // (DNS Client, DHCP Client, NSI, etc.) — these cannot be blocked safely.
+    private bool _isSystemCritical;
+    public  bool IsSystemCritical { get => _isSystemCritical; set => SetProperty(ref _isSystemCritical, value); }
+
+    // ── Display name (enriched) ──────────────────────────────────────────────────
+    // For svchost: set to "svchost [DNS Client, DHCP Client]" etc.
+    // Falls back to ProcessName when not enriched.
+    private string _displayName = string.Empty;
+    public string DisplayName
+    {
+        get => string.IsNullOrEmpty(_displayName) ? ProcessName : _displayName;
+        set => SetProperty(ref _displayName, value);
+    }
+
+    // ── Service description ──────────────────────────────────────────────────────
+    // Comma-separated list of Windows service display names hosted by this process.
+    private string _serviceDescription = string.Empty;
+    public string ServiceDescription { get => _serviceDescription; set => SetProperty(ref _serviceDescription, value); }
 
     private bool _isHttpCaptureEnabled;
     public  bool IsHttpCaptureEnabled { get => _isHttpCaptureEnabled; set => SetProperty(ref _isHttpCaptureEnabled, value); }

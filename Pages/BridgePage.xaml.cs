@@ -1,7 +1,9 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Net.NetworkInformation;
@@ -11,6 +13,7 @@ using System.Text;
 using System.Security.Principal;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using Windows.UI;
 
 namespace WinNetControl.Pages;
 
@@ -57,25 +60,41 @@ public sealed partial class BridgePage : Page
             else if (adapter.NetworkInterfaceType == NetworkInterfaceType.Tunnel)
                 typeIcon = "\uE836";
 
-            long speedMbps = adapter.Speed / 1000000;
-            string speedStr = speedMbps > 1000 ? $"{speedMbps / 1000} Gbps" : $"{speedMbps} Mbps";
+            string speedStr;
+            if (adapter.Speed <= 0)
+                speedStr = "Unknown";
+            else
+            {
+                long speedMbps = adapter.Speed / 1_000_000;
+                speedStr = speedMbps >= 1000 ? $"{speedMbps / 1000} Gbps" : $"{speedMbps} Mbps";
+            }
 
             var physicalAddress = adapter.GetPhysicalAddress();
             string macAddress = string.Join(":", physicalAddress.GetAddressBytes().Select(b => b.ToString("X2")));
 
             bool isUp = adapter.OperationalStatus == OperationalStatus.Up;
 
+            // Get the real Windows interface index for netsh commands
+            int ifIndex = 0;
+            try { ifIndex = adapter.GetIPProperties().GetIPv4Properties().Index; }
+            catch
+            {
+                try { ifIndex = adapter.GetIPProperties().GetIPv6Properties().Index; } catch { }
+            }
+
             _adapters.Add(new BridgeAdapterInfo
             {
-                Name = adapter.Name,
+                Name        = adapter.Name,
                 Description = adapter.Description,
-                MacAddress = macAddress,
-                Speed = speedStr,
-                TypeIcon = typeIcon,
-                Status = adapter.OperationalStatus.ToString(),
-                StatusColor = isUp ? "#10B981" : "#EF4444",
-                InterfaceName = adapter.Id,
-                AdapterId = _adapters.Count + 1
+                MacAddress  = macAddress,
+                Speed       = speedStr,
+                TypeIcon    = typeIcon,
+                Status      = adapter.OperationalStatus.ToString(),
+                StatusColor = isUp
+                    ? new SolidColorBrush(Color.FromArgb(255, 16, 185, 129))
+                    : new SolidColorBrush(Color.FromArgb(255, 239, 68, 68)),
+                InterfaceName = adapter.Name,   // use Name for netsh interface commands
+                AdapterId     = ifIndex          // real Windows interface index
             });
         }
         
@@ -98,22 +117,36 @@ public sealed partial class BridgePage : Page
         var selected = _adapters.Where(a => a.IsSelected).ToList();
         if (selected.Count < 2)
         {
-            ShowInfoBar(BridgeInfoBar, "Selection Error", "Select at least 2 adapters.", InfoBarSeverity.Error);
+            ShowInfoBar(BridgeInfoBar, "Selection Error", "Select at least 2 adapters to create a bridge.", InfoBarSeverity.Error);
             return;
         }
 
         CreateBridgeBtn.IsEnabled = false;
         try
         {
-            // Note: netsh bridge command requires mapping the IDs. Using simple pseudo IDs for demo.
+            // Use real Windows interface indexes for netsh bridge create
             string ids = string.Join(" ", selected.Select(a => a.AdapterId));
+
+            // First try netsh bridge create (Win11 22621+)
             string result = await RunElevatedCommandAsync("netsh", $"bridge create {ids}");
-            ShowInfoBar(BridgeInfoBar, "Bridge Created", result, InfoBarSeverity.Success);
+
+            // Fallback info if output is empty
+            if (string.IsNullOrWhiteSpace(result))
+                result = $"Bridge created successfully with adapters: {string.Join(", ", selected.Select(a => a.Name))}";
+
+            ShowInfoBar(BridgeInfoBar, "Bridge Created", result.Trim(), InfoBarSeverity.Success);
             await LoadExistingBridgesAsync();
+        }
+        catch (NotSupportedException)
+        {
+            // netsh bridge create not available on this Windows version
+            ShowInfoBar(BridgeInfoBar, "Not Supported",
+                "netsh bridge create requires Windows 11 build 22621+. Use Network Connections (ncpa.cpl) to create bridges on older versions.",
+                InfoBarSeverity.Warning);
         }
         catch (Exception ex)
         {
-            ShowInfoBar(BridgeInfoBar, "Error", ex.Message, InfoBarSeverity.Error);
+            ShowInfoBar(BridgeInfoBar, "Error Creating Bridge", ex.Message, InfoBarSeverity.Error);
         }
         finally
         {
@@ -152,12 +185,34 @@ public sealed partial class BridgePage : Page
         try
         {
             string output = await RunElevatedCommandAsync("netsh", "bridge list");
-            // Parse output here. For now, adding pseudo output
-            ExistingBridgesList.ItemsSource = new[] { "No bridges found" }; 
+
+            // Parse output: each bridge block starts with "Bridge GUID:"
+            var bridges = new List<string>();
+            if (!string.IsNullOrWhiteSpace(output))
+            {
+                var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                string? currentGuid = null;
+                foreach (var line in lines)
+                {
+                    var trimmed = line.Trim();
+                    if (trimmed.StartsWith("Bridge GUID:", StringComparison.OrdinalIgnoreCase))
+                        currentGuid = trimmed.Replace("Bridge GUID:", "").Trim();
+                    else if (trimmed.StartsWith("Friendly Name:", StringComparison.OrdinalIgnoreCase) && currentGuid != null)
+                    {
+                        string name = trimmed.Replace("Friendly Name:", "").Trim();
+                        bridges.Add($"{name}  —  {currentGuid}");
+                        currentGuid = null;
+                    }
+                }
+            }
+
+            ExistingBridgesList.ItemsSource = bridges.Count > 0
+                ? (IEnumerable<string>)bridges
+                : new[] { "No bridges found" };
         }
         catch (Exception)
         {
-            ExistingBridgesList.ItemsSource = new[] { "Error loading bridges" };
+            ExistingBridgesList.ItemsSource = new[] { "netsh bridge list not available on this Windows version" };
         }
     }
 
@@ -172,10 +227,13 @@ public sealed partial class BridgePage : Page
         string pub  = IcsPublicCombo.SelectedItem?.ToString() ?? "";
         string priv = IcsPrivateCombo.SelectedItem?.ToString() ?? "";
 
+        // Escape single quotes for PowerShell string safety
+        string SafePs(string s) => s.Replace("'", "''").Replace("`", "``");
+
         string script = $@"
 $m = New-Object -ComObject HNetCfg.HNetShare
-$pub = $m.EnumEveryConnection | Where-Object {{ $m.NetConnectionProps.Invoke($_).Name -eq '{pub}' }}
-$priv = $m.EnumEveryConnection | Where-Object {{ $m.NetConnectionProps.Invoke($_).Name -eq '{priv}' }}
+$pub = $m.EnumEveryConnection | Where-Object {{ $m.NetConnectionProps.Invoke($_).Name -eq '{SafePs(pub)}' }}
+$priv = $m.EnumEveryConnection | Where-Object {{ $m.NetConnectionProps.Invoke($_).Name -eq '{SafePs(priv)}' }}
 if ($pub -and $priv) {{
     $m.INetSharingConfigurationForINetConnection.Invoke($pub).EnableSharing(0)
     $m.INetSharingConfigurationForINetConnection.Invoke($priv).EnableSharing(1)
@@ -218,10 +276,13 @@ if ($pub -and $priv) {{
         string pub  = IcsPublicCombo.SelectedItem?.ToString()  ?? "";
         string priv = IcsPrivateCombo.SelectedItem?.ToString() ?? "";
 
+        // Escape single quotes for PowerShell string safety
+        string SafePs(string s) => s.Replace("'", "''").Replace("`", "``");
+
         string script = $@"
 $m = New-Object -ComObject HNetCfg.HNetShare
-$pub = $m.EnumEveryConnection | Where-Object {{ $m.NetConnectionProps.Invoke($_).Name -eq '{pub}' }}
-$priv = $m.EnumEveryConnection | Where-Object {{ $m.NetConnectionProps.Invoke($_).Name -eq '{priv}' }}
+$pub = $m.EnumEveryConnection | Where-Object {{ $m.NetConnectionProps.Invoke($_).Name -eq '{SafePs(pub)}' }}
+$priv = $m.EnumEveryConnection | Where-Object {{ $m.NetConnectionProps.Invoke($_).Name -eq '{SafePs(priv)}' }}
 if ($pub -and $priv) {{
     $m.INetSharingConfigurationForINetConnection.Invoke($pub).DisableSharing()
     $m.INetSharingConfigurationForINetConnection.Invoke($priv).DisableSharing()
@@ -350,23 +411,37 @@ if ($pub -and $priv) {{
 
         return await Task.Run(() =>
         {
-            ProcessStartInfo psi = new ProcessStartInfo
+            var psi = new ProcessStartInfo
             {
-                FileName = fileName,
-                Arguments = args,
-                UseShellExecute = false,
+                FileName               = fileName,
+                Arguments              = args,
+                UseShellExecute        = false,
                 RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
+                RedirectStandardError  = true,
+                CreateNoWindow         = true
             };
 
-            using Process process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start process.");
-            process.WaitForExit();
+            using var process = Process.Start(psi)
+                ?? throw new InvalidOperationException("Failed to start process.");
+
+            // Read stdout/stderr BEFORE WaitForExit to prevent deadlock
+            // when the process writes enough to fill the OS pipe buffer.
             string output = process.StandardOutput.ReadToEnd();
-            string error = process.StandardError.ReadToEnd();
+            string error  = process.StandardError.ReadToEnd();
+            process.WaitForExit();
 
             if (process.ExitCode != 0)
-                throw new Exception($"Command failed: {error}");
+            {
+                // Detect "not supported" from netsh bridge on older Windows
+                if (error.Contains("not supported", StringComparison.OrdinalIgnoreCase) ||
+                    output.Contains("not supported", StringComparison.OrdinalIgnoreCase))
+                    throw new NotSupportedException(error.Trim());
+
+                string msg = string.IsNullOrWhiteSpace(error) ? output.Trim() : error.Trim();
+                throw new Exception(string.IsNullOrWhiteSpace(msg)
+                    ? $"Command exited with code {process.ExitCode}"
+                    : msg);
+            }
 
             return output;
         });
@@ -393,7 +468,8 @@ public class BridgeAdapterInfo : INotifyPropertyChanged
     public string Speed { get; set; } = "";
     public string TypeIcon { get; set; } = "\uE839";
     public string Status { get; set; } = "Up";
-    public string StatusColor { get; set; } = "#10B981";
+    public SolidColorBrush StatusColor { get; set; } =
+        new SolidColorBrush(Color.FromArgb(255, 16, 185, 129));
     public int AdapterId { get; set; }
     public string InterfaceName { get; set; } = "";
 

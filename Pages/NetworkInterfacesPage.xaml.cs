@@ -6,8 +6,13 @@ using WinNetControl.Core;
 using WinNetControl.ViewModels;
 using System;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Linq;
 using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace WinNetControl.Pages;
@@ -15,33 +20,73 @@ namespace WinNetControl.Pages;
 /// <summary>View model for a network adapter list item.</summary>
 public class AdapterItem
 {
-    public string Name        { get; set; } = "";
-    public string Description { get; set; } = "";
-    public string StatusLabel { get; set; } = "";
-    public string TypeGlyph   { get; set; } = "\uE839";
-    public string Id          { get; set; } = "";
+    public string Name          { get; set; } = "";
+    public string Description   { get; set; } = "";
+    public string StatusLabel   { get; set; } = "";
+    public string TypeGlyph     { get; set; } = "\uE839";
+    public string Id            { get; set; } = "";
+    public string IPv4Display   { get; set; } = "";   // shown below name in list
     public NetworkInterfaceType InterfaceType { get; set; }
-    public bool   IsUp        { get; set; }
+    public bool   IsUp          { get; set; }
 
-    public SolidColorBrush StatusBrush => new(IsUp
-        ? Windows.UI.Color.FromArgb(255, 16, 124, 16)
-        : Windows.UI.Color.FromArgb(255, 150, 150, 150));
+    // FIX Bug#3: cached brushes — created once, not on every binding read
+    // FIX Bug#9: icon brush is always accent-blue; status brush drives only the label/dot
+    private static readonly SolidColorBrush _upGreen   = new(Windows.UI.Color.FromArgb(255,  16, 124,  16));
+    private static readonly SolidColorBrush _downGray  = new(Windows.UI.Color.FromArgb(255, 150, 150, 150));
+    private static readonly SolidColorBrush _downRed   = new(Windows.UI.Color.FromArgb(255, 200,  50,  50));
+    private static readonly SolidColorBrush _iconBlue  = new(Windows.UI.Color.FromArgb(255,   0, 120, 212));
+    private static readonly SolidColorBrush _iconMuted = new(Windows.UI.Color.FromArgb(180, 150, 150, 150));
 
-    public SolidColorBrush StatusDotBrush => new(IsUp
-        ? Windows.UI.Color.FromArgb(255, 16, 124, 16)
-        : Windows.UI.Color.FromArgb(255, 200, 50, 50));
+    // Icon: accent blue when up, muted gray when down — always readable
+    public SolidColorBrush IconBrush      => IsUp ? _iconBlue  : _iconMuted;
+    // Status text: green / gray
+    public SolidColorBrush StatusBrush    => IsUp ? _upGreen   : _downGray;
+    // Status dot: green / red
+    public SolidColorBrush StatusDotBrush => IsUp ? _upGreen   : _downRed;
 }
 
 public sealed partial class NetworkInterfacesPage : Page
 {
     private MainViewModel? _vm;
-    private readonly ObservableCollection<AdapterItem> _adapters = new();
+
+    // Adapter list
+    private readonly ObservableCollection<AdapterItem> _adapters         = new();
+    private readonly ObservableCollection<AdapterItem> _filteredAdapters = new();
     private AdapterItem? _selected;
+
+    // Right-click context menu target (may differ from _selected when user right-clicks another row)
+    private AdapterItem? _ctxAdapter;
+
+    // Currently displayed detail values (for copy/ping)
+    private string _currentGateway = "";
+    private string _currentIPv4    = "";
+    private string _currentIPv6    = "";
+    private string _currentMAC     = "";
+    private string _currentDns     = "";
+    private bool   _isWifiAdapter  = false;
+
+    // FIX Bug#7: auto-clear status labels
+    private CancellationTokenSource? _actionStatusCts;
+    private CancellationTokenSource? _quickStatusCts;
+
+    // Auto-refresh
+    private readonly DispatcherTimer _autoRefreshTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+    private bool _autoRefreshEnabled = false;
+
+    // Operation lock — disables buttons during async operations
+    private bool _isBusy = false;
 
     public NetworkInterfacesPage()
     {
         this.InitializeComponent();
-        AdapterListView.ItemsSource = _adapters;
+        AdapterListView.ItemsSource = _filteredAdapters;
+        _autoRefreshTimer.Tick += (_, _) =>
+        {
+            // Re-read _selected at fire time safely (captured by reference)
+            var current = _selected;
+            string? prevId = current?.Id;
+            RefreshAdapters(preserveId: prevId);
+        };
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -51,37 +96,100 @@ public sealed partial class NetworkInterfacesPage : Page
         RefreshAdapters();
     }
 
-    // ── Refresh adapter list ──────────────────────────────────────────────────
-    private void OnRefreshAdapters(object sender, RoutedEventArgs e) => RefreshAdapters();
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        base.OnNavigatedFrom(e);
+        _autoRefreshTimer.Stop();
+    }
 
-    private void RefreshAdapters()
+    // ── Refresh adapter list ──────────────────────────────────────────────────
+    private void OnRefreshAdapters(object sender, RoutedEventArgs e) => RefreshAdapters(preserveId: _selected?.Id);
+
+    /// <summary>
+    /// FIX Bug#4: accepts an ID to re-select after clear+rebuild so the detail
+    /// panel doesn't go blank after Enable / Disable / Restart.
+    /// </summary>
+    private void RefreshAdapters(string? preserveId = null)
     {
         _adapters.Clear();
+        int total = 0, up = 0;
         foreach (var ni in NetworkInterface.GetAllNetworkInterfaces()
             .Where(n => n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
             .OrderBy(n => n.OperationalStatus != OperationalStatus.Up)
             .ThenBy(n => n.Name))
         {
+            total++;
+            bool isUp = ni.OperationalStatus == OperationalStatus.Up;
+            if (isUp) up++;
+
             string glyph = ni.NetworkInterfaceType switch
             {
                 NetworkInterfaceType.Wireless80211 => "\uEC3B",
                 NetworkInterfaceType.Ethernet      => "\uE839",
-                NetworkInterfaceType.Loopback      => "\uE9F5",
                 NetworkInterfaceType.Tunnel        => "\uE701",
+                NetworkInterfaceType.Ppp           => "\uE701",
                 _                                  => "\uE839"
             };
+
+            // Get IPv4 for sub-label in list
+            string ipv4Display = "";
+            try
+            {
+                var addr = ni.GetIPProperties().UnicastAddresses
+                    .FirstOrDefault(a => a.Address.AddressFamily == AddressFamily.InterNetwork);
+                if (addr != null) ipv4Display = addr.Address.ToString();
+            }
+            catch { }
 
             _adapters.Add(new AdapterItem
             {
                 Id            = ni.Id,
                 Name          = ni.Name,
                 Description   = ni.Description,
-                IsUp          = ni.OperationalStatus == OperationalStatus.Up,
+                IsUp          = isUp,
                 StatusLabel   = ni.OperationalStatus.ToString(),
                 InterfaceType = ni.NetworkInterfaceType,
-                TypeGlyph     = glyph
+                TypeGlyph     = glyph,
+                IPv4Display   = ipv4Display,
             });
         }
+
+        // Update header badge
+        AdapterCountBadge.Text = $"{up} up / {total} total";
+
+        // Apply current search filter
+        ApplySearch(AdapterSearchBox?.Text ?? "");
+
+        // FIX Bug#4: restore selection by adapter ID
+        if (preserveId != null)
+        {
+            var match = _filteredAdapters.FirstOrDefault(a => a.Id == preserveId);
+            if (match != null)
+                AdapterListView.SelectedItem = match;
+        }
+    }
+
+    // ── Adapter search ────────────────────────────────────────────────────────
+    private void OnAdapterSearch(object sender, TextChangedEventArgs e)
+        => ApplySearch(AdapterSearchBox.Text);
+
+    private void ApplySearch(string query)
+    {
+        var q = query.Trim().ToLowerInvariant();
+        _filteredAdapters.Clear();
+        foreach (var a in _adapters)
+            if (q.Length == 0 || a.Name.ToLowerInvariant().Contains(q)
+                               || a.Description.ToLowerInvariant().Contains(q)
+                               || a.IPv4Display.Contains(q))
+                _filteredAdapters.Add(a);
+    }
+
+    // ── Auto-refresh toggle ───────────────────────────────────────────────────
+    private void OnAutoRefreshToggled(object sender, RoutedEventArgs e)
+    {
+        _autoRefreshEnabled = AutoRefreshToggle.IsOn;
+        if (_autoRefreshEnabled) _autoRefreshTimer.Start();
+        else _autoRefreshTimer.Stop();
     }
 
     // ── Selection changed ─────────────────────────────────────────────────────
@@ -90,124 +198,300 @@ public sealed partial class NetworkInterfacesPage : Page
         if (AdapterListView.SelectedItem is not AdapterItem item) return;
         _selected = item;
 
+        NoSelectionPlaceholder.Visibility = Visibility.Collapsed;
+        DetailContent.Visibility          = Visibility.Visible;
+
         AdapterNameText.Text = item.Name;
         AdapterDescText.Text = item.Description;
+        _isWifiAdapter = item.InterfaceType == NetworkInterfaceType.Wireless80211;
 
-        EnableBtn.IsEnabled  = !item.IsUp;
-        DisableBtn.IsEnabled = item.IsUp;
-        RestartBtn.IsEnabled = true;
-        RenewDhcpBtn.IsEnabled = item.IsUp;
-        SetMtuBtn.IsEnabled    = true;
-
-        // Load IP details
-        LoadAdapterDetails(item);
+        SetButtonStates(item.IsUp);
+        _ = LoadAdapterDetailsAsync(item);
     }
 
-    private void LoadAdapterDetails(AdapterItem item)
+    private void SetButtonStates(bool isUp)
     {
+        EnableBtn.IsEnabled    = !isUp && !_isBusy;
+        DisableBtn.IsEnabled   = isUp && !_isBusy;
+        RestartBtn.IsEnabled   = !_isBusy;
+        RenewDhcpBtn.IsEnabled = isUp && !_isBusy;
+        SetMtuBtn.IsEnabled    = !_isBusy;
+        PingGatewayBtn.IsEnabled = !_isBusy;
+    }
+
+    // ── Load adapter details (async — FIX Bug#1 & Bug#2) ─────────────────────
+    private async Task LoadAdapterDetailsAsync(AdapterItem item)
+    {
+        DetailProgress.IsActive  = true;
+        DetailProgress.Visibility = Visibility.Visible;
+
+        // Clear fields while loading
+        InfoIPv4.Text = InfoSubnet.Text = InfoIPv6.Text = InfoGateway.Text = "…";
+        InfoMac.Text  = InfoDns.Text    = InfoSpeed.Text = InfoType.Text   = "…";
+        InfoMtu.Text  = "…";
+        WifiSignalRow.Visibility = Visibility.Collapsed;
+
         try
         {
-            var ni = NetworkInterface.GetAllNetworkInterfaces()
-                .FirstOrDefault(n => n.Id == item.Id);
-            if (ni == null) return;
-
-            var props = ni.GetIPProperties();
-
-            string ipv4 = props.UnicastAddresses
-                .FirstOrDefault(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
-                ?.Address.ToString() ?? "—";
-
-            string subnet = props.UnicastAddresses
-                .FirstOrDefault(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
-                ?.IPv4Mask.ToString() ?? "—";
-
-            string ipv6 = props.UnicastAddresses
-                .FirstOrDefault(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
-                ?.Address.ToString() ?? "—";
-
-            string gw = props.GatewayAddresses.FirstOrDefault()?.Address.ToString() ?? "—";
-
-            string mac = string.Join(":",
-                ni.GetPhysicalAddress().GetAddressBytes().Select(b => b.ToString("X2")));
-            if (mac == "") mac = "—";
-
-            string dns = string.Join("  |  ",
-                props.DnsAddresses.Select(a => a.ToString()));
-            if (dns == "") dns = "—";
-
-            string speed = ni.Speed > 0
-                ? (ni.Speed >= 1_000_000_000
-                    ? $"{ni.Speed / 1_000_000_000} Gbps"
-                    : $"{ni.Speed / 1_000_000} Mbps")
-                : "—";
-
-            InfoIPv4.Text    = ipv4;
-            InfoSubnet.Text  = subnet;
-            InfoIPv6.Text    = ipv6.Length > 40 ? ipv6[..40] + "…" : ipv6;
-            InfoGateway.Text = gw;
-            InfoMac.Text     = mac;
-            InfoDns.Text     = dns;
-            InfoSpeed.Text   = speed;
-            InfoType.Text    = ni.NetworkInterfaceType.ToString();
-
-            // MTU via netsh (rough read — default 1500 for Ethernet)
-            try
+            // All property reads off-thread — no UI freeze
+            var data = await Task.Run(() =>
             {
-                var psi = new System.Diagnostics.ProcessStartInfo(
-                    "netsh", $"interface ipv4 show subinterface \"{item.Name}\"")
-                { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
-                var proc = System.Diagnostics.Process.Start(psi)!;
-                string output = proc.StandardOutput.ReadToEnd();
-                proc.WaitForExit();
-                var match = System.Text.RegularExpressions.Regex.Match(output, @"(\d+)\s+\d+\s+\d+");
-                if (match.Success && int.TryParse(match.Groups[1].Value, out int mtu))
+                var ni = NetworkInterface.GetAllNetworkInterfaces()
+                    .FirstOrDefault(n => n.Id == item.Id);
+                if (ni == null) return null;
+
+                var props = ni.GetIPProperties();
+
+                string ipv4 = props.UnicastAddresses
+                    .FirstOrDefault(a => a.Address.AddressFamily == AddressFamily.InterNetwork)
+                    ?.Address.ToString() ?? "—";
+
+                string subnet = props.UnicastAddresses
+                    .FirstOrDefault(a => a.Address.AddressFamily == AddressFamily.InterNetwork)
+                    ?.IPv4Mask.ToString() ?? "—";
+
+                string ipv6 = props.UnicastAddresses
+                    .Where(a => a.Address.AddressFamily == AddressFamily.InterNetworkV6
+                             && !a.Address.IsIPv6LinkLocal)
+                    .Select(a => a.Address.ToString())
+                    .FirstOrDefault() ?? "—";
+
+                string gw = props.GatewayAddresses
+                    .Select(g => g.Address.ToString())
+                    .FirstOrDefault(a => !a.Contains(':')) // prefer IPv4 gateway
+                    ?? props.GatewayAddresses.FirstOrDefault()?.Address.ToString()
+                    ?? "—";
+
+                byte[] macBytes = ni.GetPhysicalAddress().GetAddressBytes();
+                string mac = macBytes.Length > 0
+                    ? string.Join(":", macBytes.Select(b => b.ToString("X2")))
+                    : "—";
+
+                string dns = props.DnsAddresses.Any()
+                    ? string.Join("  ·  ", props.DnsAddresses.Select(a => a.ToString()))
+                    : "—";
+
+                string speed = ni.Speed > 0
+                    ? (ni.Speed >= 1_000_000_000
+                        ? $"{ni.Speed / 1_000_000_000} Gbps"
+                        : $"{ni.Speed / 1_000_000} Mbps")
+                    : "—";
+
+                // FIX Bug#8: better MTU parse — match first all-digit token on data line
+                // FIX Bug#1: read both stdout+stderr concurrently to prevent deadlock
+                int mtu = 1500;
+                try
                 {
-                    InfoMtu.Text = $"{mtu}";
-                    MtuBox.Value = mtu;
+                    var psi = new ProcessStartInfo("netsh",
+                        $"interface ipv4 show subinterface \"{item.Name}\"")
+                    {
+                        RedirectStandardOutput = true,
+                        RedirectStandardError  = true,
+                        UseShellExecute        = false,
+                        CreateNoWindow         = true
+                    };
+                    using var proc = Process.Start(psi)!;
+                    var stderrTask = Task.Run(() => proc.StandardError.ReadToEnd());
+                    string output = proc.StandardOutput.ReadToEnd();
+                    string error = stderrTask.Result;
+                    proc.WaitForExit(8_000);
+
+                    // FIX Bug#8: match the MTU column specifically — it's the FIRST
+                    // number on a line that starts with optional whitespace + digits only
+                    // (the data row, not the header row which starts with dashes)
+                    var mtuMatch = Regex.Match(output,
+                        @"^\s*(\d+)\s+\d+\b", RegexOptions.Multiline);
+                    if (mtuMatch.Success && int.TryParse(mtuMatch.Groups[1].Value, out int parsed))
+                        mtu = parsed;
                 }
-                else { InfoMtu.Text = "1500 (default)"; }
+                catch { }
+
+                // Wi-Fi signal
+                string signal = "";
+                if (ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211)
+                {
+                    try
+                    {
+                        var wpsi = new ProcessStartInfo("netsh", "wlan show interfaces")
+                        {
+                            RedirectStandardOutput = true, RedirectStandardError = true,
+                            UseShellExecute = false, CreateNoWindow = true
+                        };
+                        using var wp = Process.Start(wpsi)!;
+                        var stderrTask = Task.Run(() => wp.StandardError.ReadToEnd());
+                        string output = wp.StandardOutput.ReadToEnd();
+                        string error = stderrTask.Result;
+                        wp.WaitForExit(5_000);
+
+                        var sigMatch = Regex.Match(output,
+                            @"Signal\s*:\s*(\d+)%", RegexOptions.IgnoreCase);
+                        if (sigMatch.Success) signal = $"{sigMatch.Groups[1].Value}%";
+                    }
+                    catch { }
+                }
+
+                return new
+                {
+                    ipv4, subnet, ipv6, gw, mac, dns, speed,
+                    type = ni.NetworkInterfaceType.ToString(),
+                    mtu, signal
+                };
+            });
+
+            if (data == null) { SetStatus(ActionStatus, "Could not read adapter details."); return; }
+
+            // Cache values for copy/ping
+            _currentIPv4    = data.ipv4 == "—" ? "" : data.ipv4;
+            _currentIPv6    = data.ipv6 == "—" ? "" : data.ipv6;
+            _currentGateway = data.gw   == "—" ? "" : data.gw;
+            _currentMAC     = data.mac  == "—" ? "" : data.mac;
+            _currentDns     = data.dns  == "—" ? "" : data.dns;
+
+            // Update UI
+            InfoIPv4.Text    = data.ipv4;
+            InfoSubnet.Text  = data.subnet;
+            InfoIPv6.Text    = data.ipv6.Length > 42 ? data.ipv6[..42] + "…" : data.ipv6;
+            InfoGateway.Text = data.gw;
+            InfoMac.Text     = data.mac;
+            InfoDns.Text     = data.dns;
+            InfoSpeed.Text   = data.speed;
+            InfoType.Text    = data.type;
+            InfoMtu.Text     = data.mtu.ToString();
+            MtuBox.Value     = data.mtu;
+
+            // Copy button enable states
+            CopyIPv4Btn.IsEnabled    = _currentIPv4.Length > 0;
+            CopyIPv6Btn.IsEnabled    = _currentIPv6.Length > 0;
+            CopyMACBtn.IsEnabled     = _currentMAC.Length  > 0;
+            CopyGWBtn.IsEnabled      = _currentGateway.Length > 0;
+            PingGatewayBtn.IsEnabled = _currentGateway.Length > 0;
+
+            // Wi-Fi signal
+            if (_isWifiAdapter && data.signal.Length > 0)
+            {
+                WifiSignalRow.Visibility = Visibility.Visible;
+                InfoSignal.Text = data.signal;
+                int pct = int.TryParse(data.signal.TrimEnd('%'), out int s) ? s : 0;
+                SignalBar.Value = pct;
+                SignalBar.Foreground = new SolidColorBrush(pct >= 70
+                    ? Windows.UI.Color.FromArgb(255, 16, 124, 16)
+                    : pct >= 40
+                        ? Windows.UI.Color.FromArgb(255, 255, 165, 0)
+                        : Windows.UI.Color.FromArgb(255, 200, 50, 50));
             }
-            catch { InfoMtu.Text = "1500"; }
+
+            // Pre-fill static IP fields with current values
+            if (StaticIpBox.Text.Length == 0 && _currentIPv4.Length > 0)
+            {
+                StaticIpBox.Text  = _currentIPv4;
+                StaticGwBox.Text  = _currentGateway;
+                if (!string.IsNullOrEmpty(data.dns) && data.dns != "—")
+                {
+                    var dnsparts = data.dns.Split(new[] { "  ·  " }, StringSplitOptions.RemoveEmptyEntries);
+                    if (dnsparts.Length > 0) StaticDns1Box.Text = dnsparts[0].Trim();
+                    if (dnsparts.Length > 1) StaticDns2Box.Text = dnsparts[1].Trim();
+                }
+                string mask = "255.255.255.0";
+                try
+                {
+                    var ni2 = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n => n.Id == item.Id);
+                    var msk = ni2?.GetIPProperties().UnicastAddresses
+                        .FirstOrDefault(a => a.Address.AddressFamily == AddressFamily.InterNetwork)
+                        ?.IPv4Mask.ToString();
+                    if (!string.IsNullOrEmpty(msk)) mask = msk;
+                }
+                catch { }
+                StaticMaskBox.Text = mask;
+            }
         }
         catch (Exception ex)
         {
-            ActionStatus.Text = $"Error: {ex.Message}";
+            SetStatus(ActionStatus, $"Error: {ex.Message}");
+        }
+        finally
+        {
+            DetailProgress.IsActive   = false;
+            DetailProgress.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    // ── Copy to clipboard ─────────────────────────────────────────────────────
+    private void OnCopyIPv4(object sender, RoutedEventArgs e)    => CopyText(_currentIPv4,    "IPv4 copied");
+    private void OnCopyIPv6(object sender, RoutedEventArgs e)    => CopyText(_currentIPv6,    "IPv6 copied");
+    private void OnCopyMAC(object sender, RoutedEventArgs e)     => CopyText(_currentMAC,     "MAC copied");
+    private void OnCopyGateway(object sender, RoutedEventArgs e) => CopyText(_currentGateway, "Gateway copied");
+    private void OnCopyDns(object sender, RoutedEventArgs e)     => CopyText(_currentDns,     "DNS copied");
+
+    private void CopyText(string text, string message)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        var pkg = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        pkg.SetText(text);
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(pkg);
+        SetStatus(ActionStatus, $"✓ {message}");
+    }
+
+    // ── Ping gateway ──────────────────────────────────────────────────────────
+    private async void OnPingGateway(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_currentGateway)) return;
+        SetStatus(QuickActionStatus, $"Pinging {_currentGateway}…");
+        try
+        {
+            var results = await Task.Run(() =>
+            {
+                using var ping = new Ping();
+                var sb = new StringBuilder();
+                for (int i = 0; i < 4; i++)
+                {
+                    var reply = ping.Send(_currentGateway, 3000);
+                    sb.Append(reply.Status == IPStatus.Success
+                        ? $"{reply.RoundtripTime}ms  "
+                        : "timeout  ");
+                }
+                return sb.ToString().Trim();
+            });
+            SetStatus(QuickActionStatus, $"Ping {_currentGateway}: {results}");
+        }
+        catch (Exception ex)
+        {
+            SetStatus(QuickActionStatus, $"Ping failed: {ex.Message}");
         }
     }
 
     // ── Enable / Disable / Restart ────────────────────────────────────────────
-    private async void OnEnable(object sender, RoutedEventArgs e)
-        => await RunNetshAdapterCmd("enable");
-
-    private async void OnDisable(object sender, RoutedEventArgs e)
-        => await RunNetshAdapterCmd("disable");
+    private async void OnEnable(object sender, RoutedEventArgs e)  => await RunAdapterCmd("enable");
+    private async void OnDisable(object sender, RoutedEventArgs e) => await RunAdapterCmd("disable");
 
     private async void OnRestart(object sender, RoutedEventArgs e)
     {
-        await RunNetshAdapterCmd("disable");
+        SetBusy(true);
+        await RunNetshAsync($"interface set interface \"{_selected!.Name}\" disable");
         await Task.Delay(1500);
-        await RunNetshAdapterCmd("enable");
+        await RunNetshAsync($"interface set interface \"{_selected!.Name}\" enable");
+        await Task.Delay(1200);
+        RefreshAdapters(preserveId: _selected?.Id);
+        if (_selected != null) await LoadAdapterDetailsAsync(_selected);
+        SetStatus(ActionStatus, "Adapter restarted.");
+        SetBusy(false);
     }
 
-    private async Task RunNetshAdapterCmd(string action)
+    private async Task RunAdapterCmd(string action)
     {
         if (_selected == null) return;
-        ActionStatus.Text = $"{action}ing adapter…";
-        try
-        {
-            await RunElevatedAsync("netsh",
-                $"interface set interface \"{_selected.Name}\" {action}");
-            await Task.Delay(1200);
-            RefreshAdapters();
-            ActionStatus.Text = $"Adapter {action}d successfully.";
-        }
-        catch (Exception ex) { ActionStatus.Text = $"Error: {ex.Message}"; }
+        SetBusy(true);
+        SetStatus(ActionStatus, $"{char.ToUpper(action[0])}{action[1..]}ing adapter…");
+        await RunNetshAsync($"interface set interface \"{_selected.Name}\" {action}");
+        await Task.Delay(1200);
+        RefreshAdapters(preserveId: _selected?.Id);
+        if (_selected != null) await LoadAdapterDetailsAsync(_selected);
+        SetStatus(ActionStatus, $"Adapter {action}d.");
+        SetBusy(false);
     }
 
     // ── DHCP / Static IP ──────────────────────────────────────────────────────
     private void OnIpModeChanged(object sender, RoutedEventArgs e)
     {
-        // Guard: Checked fires during InitializeComponent before StaticIpPanel is created
         if (StaticIpPanel == null || StaticRadio == null) return;
         StaticIpPanel.Visibility = StaticRadio.IsChecked == true
             ? Visibility.Visible : Visibility.Collapsed;
@@ -222,39 +506,70 @@ public sealed partial class NetworkInterfacesPage : Page
         string dns1 = StaticDns1Box.Text.Trim();
         string dns2 = StaticDns2Box.Text.Trim();
 
-        if (string.IsNullOrEmpty(ip) || string.IsNullOrEmpty(mask)) return;
+        // FIX Bug#6: validate before calling netsh
+        if (!System.Net.IPAddress.TryParse(ip, out _))
+        { SetStatus(ActionStatus, "Invalid IP address."); return; }
+        if (!System.Net.IPAddress.TryParse(mask, out _))
+        { SetStatus(ActionStatus, "Invalid subnet mask."); return; }
+        if (gw.Length > 0 && !System.Net.IPAddress.TryParse(gw, out _))
+        { SetStatus(ActionStatus, "Invalid gateway address."); return; }
+        if (dns1.Length > 0 && !System.Net.IPAddress.TryParse(dns1, out _))
+        { SetStatus(ActionStatus, "Invalid primary DNS."); return; }
+        if (dns2.Length > 0 && !System.Net.IPAddress.TryParse(dns2, out _))
+        { SetStatus(ActionStatus, "Invalid secondary DNS."); return; }
 
-        ActionStatus.Text = "Applying static IP…";
-        try
-        {
-            await RunElevatedAsync("netsh",
-                $"interface ip set address name=\"{_selected.Name}\" static {ip} {mask} {gw}");
-            if (!string.IsNullOrEmpty(dns1))
-                await RunElevatedAsync("netsh",
-                    $"interface ip set dns name=\"{_selected.Name}\" static {dns1}");
-            if (!string.IsNullOrEmpty(dns2))
-                await RunElevatedAsync("netsh",
-                    $"interface ip add dns name=\"{_selected.Name}\" {dns2} index=2");
+        SetBusy(true);
+        SetStatus(ActionStatus, "Applying static IP…");
+        string gwPart = gw.Length > 0 ? $" {gw}" : "";
+        await RunNetshAsync($"interface ip set address name=\"{_selected.Name}\" static {ip} {mask}{gwPart}");
+        if (dns1.Length > 0)
+            await RunNetshAsync($"interface ip set dns name=\"{_selected.Name}\" static {dns1}");
+        if (dns2.Length > 0)
+            await RunNetshAsync($"interface ip add dns name=\"{_selected.Name}\" {dns2} index=2");
 
-            ActionStatus.Text = "Static IP applied.";
-            LoadAdapterDetails(_selected);
-        }
-        catch (Exception ex) { ActionStatus.Text = $"Error: {ex.Message}"; }
+        SetStatus(ActionStatus, "Static IP applied.");
+        await LoadAdapterDetailsAsync(_selected);
+        SetBusy(false);
     }
 
     private async void OnRenewDhcp(object sender, RoutedEventArgs e)
     {
         if (_selected == null) return;
-        ActionStatus.Text = "Renewing DHCP…";
-        try
-        {
-            await RunElevatedAsync("ipconfig", $"/release \"{_selected.Name}\"");
-            await Task.Delay(800);
-            await RunElevatedAsync("ipconfig", $"/renew \"{_selected.Name}\"");
-            ActionStatus.Text = "DHCP renewed.";
-            LoadAdapterDetails(_selected);
-        }
-        catch (Exception ex) { ActionStatus.Text = $"Error: {ex.Message}"; }
+        SetBusy(true);
+        SetStatus(ActionStatus, "Switching to DHCP…");
+        await RunNetshAsync($"interface ip set address name=\"{_selected.Name}\" dhcp");
+        await RunNetshAsync($"interface ip set dns name=\"{_selected.Name}\" dhcp");
+        await Task.Delay(800);
+        // FIX Bug#5: ipconfig runs as a direct process, not through RunPowerShell
+        await RunIpconfigAsync($"/release \"{_selected.Name}\"");
+        await Task.Delay(600);
+        await RunIpconfigAsync($"/renew \"{_selected.Name}\"");
+        SetStatus(ActionStatus, "DHCP renewed.");
+        await LoadAdapterDetailsAsync(_selected);
+        SetBusy(false);
+    }
+
+    // ── DNS presets ───────────────────────────────────────────────────────────
+    private void OnDnsPreset(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string tag) return;
+        var parts = tag.Split('|');
+        if (parts.Length >= 1) StaticDns1Box.Text = parts[0];
+        if (parts.Length >= 2) StaticDns2Box.Text = parts[1];
+        // Auto-switch to Static mode
+        StaticRadio.IsChecked   = true;
+        StaticIpPanel.Visibility = Visibility.Visible;
+    }
+
+    private async void OnClearDns(object sender, RoutedEventArgs e)
+    {
+        if (_selected == null) return;
+        SetBusy(true);
+        SetStatus(ActionStatus, "Clearing DNS to DHCP…");
+        await RunNetshAsync($"interface ip set dns name=\"{_selected.Name}\" dhcp");
+        SetStatus(ActionStatus, "DNS reset to DHCP.");
+        await LoadAdapterDetailsAsync(_selected);
+        SetBusy(false);
     }
 
     // ── MTU ───────────────────────────────────────────────────────────────────
@@ -268,62 +583,291 @@ public sealed partial class NetworkInterfacesPage : Page
     {
         if (_selected == null) return;
         int mtu = (int)MtuBox.Value;
-        ActionStatus.Text = $"Setting MTU to {mtu}…";
-        try
+        SetBusy(true);
+        SetStatus(ActionStatus, $"Setting MTU to {mtu}…");
+        await RunNetshAsync($"interface ipv4 set subinterface \"{_selected.Name}\" mtu={mtu} store=persistent");
+        InfoMtu.Text = $"{mtu}";
+        SetStatus(ActionStatus, $"MTU set to {mtu}.");
+        SetBusy(false);
+    }
+
+    // ── Advanced: IPv6 toggle ─────────────────────────────────────────────────
+    private async void OnDisableIPv6(object sender, RoutedEventArgs e)
+    {
+        if (_selected == null) return;
+        SetBusy(true);
+        SetStatus(ActionStatus, "Disabling IPv6…");
+        await Task.Run(() => ElevatedRunner.RunPowerShell(
+            $"Disable-NetAdapterBinding -Name '{_selected.Name.Replace("'", "''")}' -ComponentID ms_tcpip6"));
+        SetStatus(ActionStatus, "IPv6 disabled on this adapter.");
+        SetBusy(false);
+    }
+
+    private async void OnEnableIPv6(object sender, RoutedEventArgs e)
+    {
+        if (_selected == null) return;
+        SetBusy(true);
+        SetStatus(ActionStatus, "Enabling IPv6…");
+        await Task.Run(() => ElevatedRunner.RunPowerShell(
+            $"Enable-NetAdapterBinding -Name '{_selected.Name.Replace("'", "''")}' -ComponentID ms_tcpip6"));
+        SetStatus(ActionStatus, "IPv6 enabled on this adapter.");
+        await LoadAdapterDetailsAsync(_selected);
+        SetBusy(false);
+    }
+
+    // ── Advanced: Reset TCP/IP ────────────────────────────────────────────────
+    private async void OnResetTcpIp(object sender, RoutedEventArgs e)
+    {
+        var dlg = new ContentDialog
         {
-            await RunElevatedAsync("netsh",
-                $"interface ipv4 set subinterface \"{_selected.Name}\" mtu={mtu} store=persistent");
-            ActionStatus.Text = $"MTU set to {mtu}.";
-            InfoMtu.Text = $"{mtu}";
-        }
-        catch (Exception ex) { ActionStatus.Text = $"Error: {ex.Message}"; }
+            Title               = "Reset TCP/IP Stack?",
+            Content             = "This resets the TCP/IP stack (netsh int ip reset). A system restart may be needed. Continue?",
+            PrimaryButtonText   = "Reset",
+            SecondaryButtonText = "Cancel",
+            XamlRoot            = this.XamlRoot
+        };
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+        SetBusy(true);
+        SetStatus(QuickActionStatus, "Resetting TCP/IP stack…");
+        await RunNetshAsync("int ip reset");
+        SetStatus(QuickActionStatus, "TCP/IP stack reset. Restart recommended.");
+        SetBusy(false);
     }
 
     // ── Quick actions ─────────────────────────────────────────────────────────
     private async void OnFlushDns(object sender, RoutedEventArgs e)
     {
-        QuickActionStatus.Text = "Flushing DNS…";
-        await RunElevatedAsync("ipconfig", "/flushdns");
-        QuickActionStatus.Text = "DNS cache flushed.";
+        SetStatus(QuickActionStatus, "Flushing DNS cache…");
+        await RunIpconfigAsync("/flushdns");
+        SetStatus(QuickActionStatus, "✓ DNS cache flushed.");
     }
 
     private async void OnReleaseRenew(object sender, RoutedEventArgs e)
     {
-        QuickActionStatus.Text = "Releasing IP…";
-        await RunElevatedAsync("ipconfig", "/release");
-        await Task.Delay(1000);
-        QuickActionStatus.Text = "Renewing IP…";
-        await RunElevatedAsync("ipconfig", "/renew");
-        QuickActionStatus.Text = "Release + Renew complete.";
+        // FIX Bug#5: run ipconfig directly, not through RunPowerShell
+        SetStatus(QuickActionStatus, "Releasing IP…");
+        await RunIpconfigAsync("/release");
+        await Task.Delay(800);
+        SetStatus(QuickActionStatus, "Renewing IP…");
+        await RunIpconfigAsync("/renew");
+        SetStatus(QuickActionStatus, "✓ Release + Renew complete.");
     }
 
     private async void OnResetWinsock(object sender, RoutedEventArgs e)
     {
         var dlg = new ContentDialog
         {
-            Title            = "Reset Winsock?",
-            Content          = "This will reset Winsock and require a restart. Continue?",
+            Title               = "Reset Winsock?",
+            Content             = "This will reset Winsock and may require a system restart. Continue?",
             PrimaryButtonText   = "Reset",
             SecondaryButtonText = "Cancel",
-            XamlRoot         = this.XamlRoot
+            XamlRoot            = this.XamlRoot
         };
-        var result = await dlg.ShowAsync();
-        if (result != ContentDialogResult.Primary) return;
-
-        QuickActionStatus.Text = "Resetting Winsock…";
-        await RunElevatedAsync("netsh", "winsock reset");
-        QuickActionStatus.Text = "Winsock reset. Please restart your PC.";
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+        SetStatus(QuickActionStatus, "Resetting Winsock…");
+        await RunNetshAsync("winsock reset");
+        SetStatus(QuickActionStatus, "✓ Winsock reset. Please restart your PC.");
     }
 
-    // ── Shell helper ──────────────────────────────────────────────────────────
-    private static Task RunElevatedAsync(string exe, string args)
+    // ── Export adapter info ───────────────────────────────────────────────────
+    private void OnExportAdapterInfo(object sender, RoutedEventArgs e)
     {
-        return Task.Run(() =>
+        if (_selected == null) return;
+        var sb = new StringBuilder();
+        sb.AppendLine($"Adapter:   {_selected.Name}");
+        sb.AppendLine($"Desc:      {_selected.Description}");
+        sb.AppendLine($"Status:    {_selected.StatusLabel}");
+        sb.AppendLine($"Type:      {_selected.InterfaceType}");
+        sb.AppendLine($"IPv4:      {InfoIPv4.Text}");
+        sb.AppendLine($"Subnet:    {InfoSubnet.Text}");
+        sb.AppendLine($"IPv6:      {InfoIPv6.Text}");
+        sb.AppendLine($"Gateway:   {InfoGateway.Text}");
+        sb.AppendLine($"MAC:       {InfoMac.Text}");
+        sb.AppendLine($"DNS:       {InfoDns.Text}");
+        sb.AppendLine($"Speed:     {InfoSpeed.Text}");
+        sb.AppendLine($"MTU:       {InfoMtu.Text}");
+        if (_isWifiAdapter) sb.AppendLine($"Signal:    {InfoSignal.Text}");
+
+        var pkg = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        pkg.SetText(sb.ToString());
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(pkg);
+        SetStatus(QuickActionStatus, "✓ Adapter info copied to clipboard.");
+    }
+
+    // ── Busy state ────────────────────────────────────────────────────────────
+    private void SetBusy(bool busy)
+    {
+        _isBusy = busy;
+        if (_selected != null) SetButtonStates(_selected.IsUp);
+    }
+
+    // ── Status with auto-clear (FIX Bug#7) ────────────────────────────────────
+    private void SetStatus(TextBlock label, string msg, int clearMs = 6000)
+    {
+        label.Text = msg;
+        // Cancel previous auto-clear for this label
+        if (ReferenceEquals(label, ActionStatus))
         {
-            if (exe.Equals("netsh", StringComparison.OrdinalIgnoreCase))
-                ElevatedRunner.RunNetsh(args);
-            else
-                ElevatedRunner.RunPowerShell(args);
-        });
+            _actionStatusCts?.Cancel();
+            _actionStatusCts = new CancellationTokenSource();
+            AutoClearLabel(label, msg, clearMs, _actionStatusCts.Token);
+        }
+        else
+        {
+            _quickStatusCts?.Cancel();
+            _quickStatusCts = new CancellationTokenSource();
+            AutoClearLabel(label, msg, clearMs, _quickStatusCts.Token);
+        }
+    }
+
+    private static async void AutoClearLabel(TextBlock label, string expected, int ms, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(ms, ct);
+            if (label.Text == expected) label.Text = "";
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    // ── Shell helpers ─────────────────────────────────────────────────────────
+    private static Task RunNetshAsync(string args)
+        => Task.Run(() => ElevatedRunner.RunNetsh(args));
+
+    /// <summary>
+    /// FIX Bug#5: runs ipconfig directly (not via PowerShell) and drains both streams.
+    /// </summary>
+    private static Task RunIpconfigAsync(string args) => Task.Run(() =>
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("ipconfig", args)
+            {
+                UseShellExecute        = false,
+                CreateNoWindow         = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError  = true
+            };
+            using var p = Process.Start(psi);
+            if (p == null) return;
+            var stderrTask = Task.Run(() => p.StandardError.ReadToEnd());
+            string output = p.StandardOutput.ReadToEnd();
+            string error = stderrTask.Result;
+            p.WaitForExit(15_000);
+        }
+        catch { }
+    });
+
+    // ── Adapter right-click context menu ──────────────────────────────────────
+    /// <summary>
+    /// Fired when the context menu opens on a list item. Captures which adapter
+    /// was right-clicked (may be different from _selected).
+    /// </summary>
+    private void OnAdapterContextMenuOpening(object sender, object e)
+    {
+        // The MenuFlyout is attached as a Setter on ListViewItem.ContextFlyout,
+        // so the DataContext flows through the container. Walk up to find the item.
+        if (sender is MenuFlyout mf && mf.Target is FrameworkElement fe
+            && fe.DataContext is AdapterItem adapter)
+        {
+            _ctxAdapter = adapter;
+        }
+        else
+        {
+            // Fallback: use whatever the user last selected
+            _ctxAdapter = _selected;
+        }
+    }
+
+    /// <summary>
+    /// Opens the native Windows "Adapter Properties" dialog via ncpa.cpl.
+    /// Windows doesn't expose a per-adapter deep-link, so we open ncpa.cpl
+    /// (the Network Connections control panel) which shows all adapters —
+    /// the user can double-click theirs to open Properties.
+    /// </summary>
+    private void OnCtxOpenAdapterSettings(object sender, RoutedEventArgs e)
+        => OpenShell("ncpa.cpl");
+
+    private void OnCtxOpenNcpa(object sender, RoutedEventArgs e)
+        => OpenShell("ncpa.cpl");
+
+    private void OnCtxOpenNetworkSettings(object sender, RoutedEventArgs e)
+        => OpenShell("ms-settings:network");
+
+    private void OnCtxOpenDeviceManager(object sender, RoutedEventArgs e)
+        => OpenShell("devmgmt.msc");
+
+    private static void OpenShell(string target)
+    {
+        try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
+        catch { }
+    }
+
+    // Right-click Enable / Disable / Restart — delegate to existing async helpers
+    private async void OnCtxEnable(object sender, RoutedEventArgs e)
+    {
+        if (_ctxAdapter == null) return;
+        SetBusy(true);
+        SetStatus(ActionStatus, $"Enabling {_ctxAdapter.Name}…");
+        await RunNetshAsync($"interface set interface \"{_ctxAdapter.Name}\" enable");
+        await Task.Delay(1200);
+        RefreshAdapters(preserveId: _selected?.Id);
+        if (_selected != null) await LoadAdapterDetailsAsync(_selected);
+        SetStatus(ActionStatus, $"{_ctxAdapter.Name} enabled.");
+        SetBusy(false);
+    }
+
+    private async void OnCtxDisable(object sender, RoutedEventArgs e)
+    {
+        if (_ctxAdapter == null) return;
+        SetBusy(true);
+        SetStatus(ActionStatus, $"Disabling {_ctxAdapter.Name}…");
+        await RunNetshAsync($"interface set interface \"{_ctxAdapter.Name}\" disable");
+        await Task.Delay(1200);
+        RefreshAdapters(preserveId: _selected?.Id);
+        if (_selected != null) await LoadAdapterDetailsAsync(_selected);
+        SetStatus(ActionStatus, $"{_ctxAdapter.Name} disabled.");
+        SetBusy(false);
+    }
+
+    private async void OnCtxRestart(object sender, RoutedEventArgs e)
+    {
+        if (_ctxAdapter == null) return;
+        SetBusy(true);
+        SetStatus(ActionStatus, $"Restarting {_ctxAdapter.Name}…");
+        await RunNetshAsync($"interface set interface \"{_ctxAdapter.Name}\" disable");
+        await Task.Delay(1500);
+        await RunNetshAsync($"interface set interface \"{_ctxAdapter.Name}\" enable");
+        await Task.Delay(1200);
+        RefreshAdapters(preserveId: _selected?.Id);
+        if (_selected != null) await LoadAdapterDetailsAsync(_selected);
+        SetStatus(ActionStatus, $"{_ctxAdapter.Name} restarted.");
+        SetBusy(false);
+    }
+
+    // Right-click copy helpers
+    private void OnCtxCopyAdapterName(object sender, RoutedEventArgs e)
+        => CopyText(_ctxAdapter?.Name ?? "", "Adapter name copied");
+
+    private void OnCtxCopyIPv4(object sender, RoutedEventArgs e)
+        => CopyText(_ctxAdapter?.Id == _selected?.Id ? _currentIPv4 : _ctxAdapter?.IPv4Display ?? "",
+                    "IPv4 copied");
+
+    private void OnCtxCopyMAC(object sender, RoutedEventArgs e)
+    {
+        // If context target matches selected, use already-loaded value; otherwise read it now.
+        if (_ctxAdapter?.Id == _selected?.Id)
+        { CopyText(_currentMAC, "MAC copied"); return; }
+
+        if (_ctxAdapter == null) return;
+        try
+        {
+            var ni = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n => n.Id == _ctxAdapter.Id);
+            if (ni == null) return;
+            byte[] bytes = ni.GetPhysicalAddress().GetAddressBytes();
+            string mac = string.Join(":", bytes.Select(b => b.ToString("X2")));
+            CopyText(mac, "MAC copied");
+        }
+        catch { }
     }
 }

@@ -214,7 +214,10 @@ public sealed class ArpSpoofService : IDisposable
             }
         }
         catch (OperationCanceledException) { }
-        catch { }
+        catch (Exception ex)
+{
+    System.Diagnostics.Debug.WriteLine($"[ArpSpoofService] {ex.GetType().Name}: {ex.Message}");
+}
     }
 
     // ── Packet Building ───────────────────────────────────────────────────────
@@ -288,6 +291,9 @@ public sealed class ArpSpoofService : IDisposable
         if (_disposed) return;
         _disposed = true;
         StopAll();
-        try { _dev?.Close(); } catch { }
+        try { _dev?.Close(); } catch (Exception ex)
+{
+    System.Diagnostics.Debug.WriteLine($"[ArpSpoofService] {ex.GetType().Name}: {ex.Message}");
+}
     }
 }

@@ -224,10 +224,5 @@ public sealed partial class SecurityPage : Page
     }
 
     private static Task RunElevatedAsync(string exe, string args) => Task.Run(() =>
-    {
-        if (exe.Equals("netsh", StringComparison.OrdinalIgnoreCase))
-            ElevatedRunner.RunNetsh(args);
-        else
-            ElevatedRunner.RunPowerShell(args);
-    });
+        ElevatedRunner.RunExecutable(exe, args));
 }

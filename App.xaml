@@ -12,6 +12,8 @@
             </ResourceDictionary.MergedDictionaries>
 
             <!-- Converters (app-level so all windows can use them without CS1503 in generated code) -->
+            <core:InverseBoolConverter               x:Key="InverseBoolConverter"/>
+            <core:CriticalTooltipConverter           x:Key="CriticalTooltipConverter"/>
             <core:BoolToOpacityConverter             x:Key="BoolToOpacityConverter"/>
             <core:SpeedConverter                     x:Key="SpeedConverter"/>
             <core:SizeConverter                      x:Key="SizeConverter"/>
@@ -30,6 +32,7 @@
             <core:VtStatusToForegroundConverter      x:Key="VtStatusToForegroundConverter"/>
             <core:SpeedTierToBrushConverter          x:Key="SpeedTierToBrushConverter"/>
             <core:StringToVisibilityConverter        x:Key="StringToVisibilityConverter"/>
+            <core:EnabledColorConverter              x:Key="EnabledColorConverter"/>
 
             <!-- Globally shared button style: transparent background, no border -->
             <Style x:Key="TransparentButtonStyle" TargetType="Button">
