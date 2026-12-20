@@ -80,6 +80,12 @@ public class AppConfig
     // Per-app user notes (#11)
     public Dictionary<string, string> AppNotes { get; set; } = new();
 
+    // Per-app preferred network adapter lock (appName -> InterfaceAlias; empty/missing = Any)
+    public Dictionary<string, string> PreferredAdapters { get; set; } = new();
+
+    // Global preferred default adapter (null/empty/"Automatic" = Windows automatic metric)
+    public string DefaultNetworkAdapter { get; set; } = "Automatic";
+
     // VirusTotal API key (free API from https://www.virustotal.com/gui/my-apikey)
     public string VirusTotalApiKey { get; set; } = string.Empty;
 
@@ -97,4 +103,19 @@ public class AppConfig
 
     // Nav pane display mode (IMP#28)
     public string NavPaneMode { get; set; } = "left";
+
+    // Persistent QoS policies (written to ActiveStore + localhost + re-applied on startup)
+    public List<SavedQosPolicy> QosPolicies { get; set; } = new();
+}
+
+public class SavedQosPolicy
+{
+    public string Name            { get; set; } = string.Empty;
+    public string ProcessName     { get; set; } = string.Empty;
+    public string ProcessPath     { get; set; } = string.Empty;
+    public string DestinationIp   { get; set; } = string.Empty;
+    public int    DestinationPort { get; set; }
+    public string Protocol        { get; set; } = string.Empty;
+    public int    Dscp            { get; set; } = 16;
+    public int    ThrottleKbps    { get; set; }
 }

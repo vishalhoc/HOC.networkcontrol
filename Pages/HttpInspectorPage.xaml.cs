@@ -169,9 +169,24 @@ public sealed partial class HttpInspectorPage : Page
     // ── Proxy toolbar ─────────────────────────────────────────────────────────
     private void OnEnableSystemProxy(object sender, RoutedEventArgs e)
     {
-        HttpProxyService.SetSystemProxyDirect(true);
+        if (_proxy != null && !_proxy.IsRunning)
+        {
+            try { _proxy.Start(setSystemProxy: true); }
+            catch (Exception ex)
+            {
+                HttpProxyService.ForceRestoreSystemProxy();
+                StatusBar.Text = $"✗  Failed to start proxy: {ex.Message}";
+                return;
+            }
+        }
+        else
+        {
+            HttpProxyService.SetSystemProxyDirect(true);
+        }
         RefreshProxyStatus();
-        StatusBar.Text = $"✓  System proxy set to 127.0.0.1:{HttpProxyService.ProxyPort}";
+        StatusBar.Text = _proxy?.IsDecryptingSsl == true
+            ? $"✓  System proxy set to 127.0.0.1:{HttpProxyService.ProxyPort} (HTTPS decrypt ON)"
+            : $"✓  System proxy set to 127.0.0.1:{HttpProxyService.ProxyPort} (safe HTTPS pass-through)";
     }
 
     private void OnDisableSystemProxy(object sender, RoutedEventArgs e)

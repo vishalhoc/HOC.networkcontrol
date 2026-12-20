@@ -24,9 +24,10 @@ namespace WinNetControl.Pages;
 // ── LanDevice model ──────────────────────────────────────────────────────────
 public partial class LanDevice : ObservableObject
 {
-    public string Ip        { get; set; } = "";
-    public string Mac       { get; set; } = "—";
-    public string OpenPorts { get; set; } = "";
+    public string Ip          { get; set; } = "";
+    public string Mac         { get; set; } = "—";
+    public string OpenPorts   { get; set; } = "";
+    public string AdapterName { get; set; } = "";
 
     [ObservableProperty] public partial string Hostname { get; set; } = "—";
     [ObservableProperty]
@@ -194,38 +195,112 @@ public sealed partial class LanScannerPage : Page
         StatCutOff.Text = count.ToString();
     }
 
-    // ── Subnet detection ─────────────────────────────────────────────────────
+    private sealed class LanAdapterOption
+    {
+        public string Name { get; set; } = "";
+        public string Cidr { get; set; } = "";
+        public string LocalIp { get; set; } = "";
+        public bool IsAll { get; set; }
+        public override string ToString() => IsAll ? "All Connected Adapters" : $"{Name}  ({Cidr})";
+    }
+
+    private readonly List<LanAdapterOption> _adapterOptions = new();
+    private bool _suppressAdapterChanged;
+
+    // ── Multi-Adapter Subnet detection ────────────────────────────────────────
     private void AutoDetectSubnet()
     {
         try
         {
-            var iface = NetworkInterface.GetAllNetworkInterfaces()
-                .FirstOrDefault(n =>
-                    n.OperationalStatus == OperationalStatus.Up &&
-                    n.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
-                    n.GetIPProperties().GatewayAddresses.Any());
-            if (iface == null) return;
+            _adapterOptions.Clear();
+            var detected = new List<LanAdapterOption>();
 
-            var unicast = iface.GetIPProperties().UnicastAddresses
-                .FirstOrDefault(a => a.Address.AddressFamily == AddressFamily.InterNetwork);
-            if (unicast == null) return;
-
-            byte[] addr = unicast.Address.GetAddressBytes();
-            byte[] mask = unicast.IPv4Mask.GetAddressBytes();
-            byte[] net  = new byte[4];
-            for (int i = 0; i < 4; i++) net[i] = (byte)(addr[i] & mask[i]);
-            int cidr = mask.Aggregate(0, (acc, b) =>
+            foreach (var iface in NetworkInterface.GetAllNetworkInterfaces()
+                .Where(n => n.OperationalStatus == OperationalStatus.Up
+                         && n.NetworkInterfaceType != NetworkInterfaceType.Loopback
+                         && n.NetworkInterfaceType != NetworkInterfaceType.Tunnel)
+                .OrderByDescending(n => n.GetIPProperties().GatewayAddresses.Count)
+                .ThenBy(n => n.Name))
             {
-                for (int bit = 7; bit >= 0; bit--)
-                    if ((b >> bit & 1) == 1) acc++;
-                return acc;
-            });
-            SubnetBox.Text = $"{net[0]}.{net[1]}.{net[2]}.{net[3]}/{cidr}";
+                var unicast = iface.GetIPProperties().UnicastAddresses
+                    .FirstOrDefault(a => a.Address.AddressFamily == AddressFamily.InterNetwork);
+                if (unicast == null) continue;
+
+                byte[] addr = unicast.Address.GetAddressBytes();
+                byte[] mask = unicast.IPv4Mask.GetAddressBytes();
+                byte[] net  = new byte[4];
+                for (int i = 0; i < 4; i++) net[i] = (byte)(addr[i] & mask[i]);
+                int cidr = mask.Aggregate(0, (acc, b) =>
+                {
+                    for (int bit = 7; bit >= 0; bit--)
+                        if ((b >> bit & 1) == 1) acc++;
+                    return acc;
+                });
+
+                // Keep virtual / large subnets (e.g. WSL /20) practical by defaulting to local /24
+                string displayCidr = cidr < 22
+                    ? $"{addr[0]}.{addr[1]}.{addr[2]}.0/24"
+                    : $"{net[0]}.{net[1]}.{net[2]}.{net[3]}/{cidr}";
+
+                detected.Add(new LanAdapterOption
+                {
+                    Name = iface.Name,
+                    LocalIp = unicast.Address.ToString(),
+                    Cidr = displayCidr
+                });
+            }
+
+            if (detected.Count == 0) return;
+
+            _suppressAdapterChanged = true;
+            try
+            {
+                if (AdapterBox != null)
+                {
+                    AdapterBox.Items.Clear();
+                    if (detected.Count > 1)
+                    {
+                        var allOpt = new LanAdapterOption
+                        {
+                            Name = "All",
+                            IsAll = true,
+                            Cidr = string.Join(", ", detected.Select(d => d.Cidr).Distinct())
+                        };
+                        _adapterOptions.Add(allOpt);
+                        AdapterBox.Items.Add(allOpt);
+                    }
+                    foreach (var d in detected)
+                    {
+                        _adapterOptions.Add(d);
+                        AdapterBox.Items.Add(d);
+                    }
+                    AdapterBox.SelectedIndex = 0;
+                    SubnetBox.Text = _adapterOptions[0].Cidr;
+                }
+                else
+                {
+                    SubnetBox.Text = detected[0].Cidr;
+                }
+            }
+            finally { _suppressAdapterChanged = false; }
         }
         catch (Exception ex)
         {
             DispatcherQueue.TryEnqueue(() => ScanStatusText.Text = $"Subnet detect: {ex.Message}");
         }
+    }
+
+    private void OnAdapterChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressAdapterChanged || SubnetBox == null) return;
+        if (AdapterBox?.SelectedItem is LanAdapterOption opt)
+            SubnetBox.Text = opt.Cidr;
+    }
+
+    private void OnRefreshAdapters(object sender, RoutedEventArgs e)
+    {
+        AutoDetectSubnet();
+        ScanStatusText.Text = $"Detected {_adapterOptions.Count(a => !a.IsAll)} active adapter(s).";
     }
 
     // ── Auto-refresh ─────────────────────────────────────────────────────────
@@ -301,11 +376,30 @@ public sealed partial class LanScannerPage : Page
 
         try
         {
-            var targets = ParseSubnet(SubnetBox.Text.Trim());
-            int total   = targets.Count;
+            // Support single OR comma-separated multi-adapter CIDR ranges!
+            var rawCidrs = SubnetBox.Text.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var ipToAdapter = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var targets = new List<string>();
+            var seenTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var raw in rawCidrs)
+            {
+                string trimmed = raw.Trim();
+                string matchedNic = _adapterOptions.FirstOrDefault(a => !a.IsAll && string.Equals(a.Cidr, trimmed, StringComparison.OrdinalIgnoreCase))?.Name ?? "";
+                foreach (var ip in ParseSubnet(trimmed))
+                {
+                    if (seenTargets.Add(ip))
+                    {
+                        targets.Add(ip);
+                        if (!string.IsNullOrEmpty(matchedNic)) ipToAdapter[ip] = matchedNic;
+                    }
+                }
+            }
+
+            int total = targets.Count;
             if (total == 0)
             {
-                ScanStatusText.Text = "Enter a valid IPv4 CIDR range, e.g. 192.168.1.0/24.";
+                ScanStatusText.Text = "Enter valid IPv4 CIDR range(s), e.g. 192.168.1.0/24, 192.168.165.0/24.";
                 return;
             }
 
@@ -335,11 +429,12 @@ public sealed partial class LanScannerPage : Page
                     {
                         var dev = new LanDevice
                         {
-                            Ip        = ip,
-                            PingMs    = $"{reply.RoundtripTime} ms",
-                            PingRaw   = reply.RoundtripTime,
-                            Mac       = GetArpMac(ip),
-                            IsBlocked = LocalNetworkScannerService.IsDeviceBlocked(ip),
+                            Ip          = ip,
+                            PingMs      = $"{reply.RoundtripTime} ms",
+                            PingRaw     = reply.RoundtripTime,
+                            Mac         = GetArpMac(ip),
+                            AdapterName = ipToAdapter.TryGetValue(ip, out var nicLbl) ? nicLbl : "",
+                            IsBlocked   = LocalNetworkScannerService.IsDeviceBlocked(ip),
                             IsInternetCut = _arpSpoof.IsActive(ip)
                         };
 
@@ -464,9 +559,10 @@ public sealed partial class LanScannerPage : Page
         {
             var parts   = cidr.Split('/');
             var baseIp  = IPAddress.Parse(parts[0]).GetAddressBytes();
-            int prefix  = parts.Length > 1 ? int.Parse(parts[1]) : 24;
+            int prefix   = parts.Length > 1 ? int.Parse(parts[1]) : 24;
+            if (prefix < 23) prefix = 24; // Safety clamp: prevent accidental 65k-host scan hangs
             int hostBits = 32 - prefix;
-            int count   = 1 << hostBits;
+            int count    = 1 << hostBits;
             uint baseInt = (uint)(baseIp[0] << 24 | baseIp[1] << 16 | baseIp[2] << 8 | baseIp[3]);
             for (int i = 1; i < count - 1; i++)
             {

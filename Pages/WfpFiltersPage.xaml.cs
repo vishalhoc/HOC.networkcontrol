@@ -167,6 +167,8 @@ public sealed partial class WfpFiltersPage : Page
 
     private void RenderPage()
     {
+        if (PagerLabel == null || PagerPrev == null || PagerNext == null) return;
+
         int totalPages = Math.Max(1, (_matched.Count + PageSize - 1) / PageSize);
         if (_currentPage >= totalPages) _currentPage = totalPages - 1;
         int start = _currentPage * PageSize;
@@ -191,7 +193,11 @@ public sealed partial class WfpFiltersPage : Page
         if (_currentPage < totalPages - 1) { _currentPage++; RenderPage(); }
     }
 
-    private void OnFilterChanged(object sender, SelectionChangedEventArgs e) => ApplyFilters();
+    private void OnFilterChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (StateFilterBox == null || PagerLabel == null) return;
+        ApplyFilters();
+    }
 
     private void OnSearchChanged(object sender, TextChangedEventArgs e)
     {

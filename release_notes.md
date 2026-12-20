@@ -1,34 +1,30 @@
-# WinNetControl v3.4.0
+# WinNetControl v3.5.0
 
-A major release focused on professional-grade internet & network control, native Windows integration, stability, and UI/UX polish.
+A feature and stability release focused on per-app/system adapter routing, permanent QoS priorities, multi-adapter LAN scanning, a calmer per-app connection inspector, and HTTP Inspector / startup fixes.
 
 ## What's New 🚀
 
-- **WFP Filters Manager (`Security → WFP Filters`)**
-  - Enumerates all live Windows Filtering Platform (BFE) filters via streaming `netsh wfp show state` XML with friendly Provider, Layer, SubLayer, and Field names.
-  - Native `fwpuclnt.dll` snapshot-backed **Enable / Disable**, **Permanent Delete**, and **Add Custom Block/Permit Filter** controls.
-  - Dynamic Provider/Layer filters, State/Action filters, pagination (`100/page`), details inspector, XML copy, JSON export, and **Re-enable All Disabled**.
+- **Per-App & Global Network Adapter Routing**
+  - Choose a preferred network adapter (Ethernet, Wi-Fi, USB tethering, etc.) **per app** inside the App Detail dialog with **Apply** and **Relaunch on Adapter**.
+  - Set a **global default network adapter** from the system tray **Default Adapter ▸** submenu (adjusts interface metrics or restores Automatic).
+  - Replaced firewall-only blocking (which caused `ERR_NETWORK_ACCESS_DENIED` in browsers) with a local **bound HTTP/HTTPS `CONNECT` tunnel proxy** (`AdapterProxyService`) that binds outbound sockets via both `Bind(adapterIPv4)` and `IP_UNICAST_IF`.
+  - Automatically clears stale `WinNetControl_NicLock_*` rules and restarts saved bound proxies on startup, displaying `"{Adapter} ⇄"` instead of `"Loopback"` for proxied apps.
 
-- **Internet Fix & Repair Center (`Internet Fix`)**
-  - Live **5-stage Connectivity Pipeline** (`Adapter → Gateway → DNS Lookup → Public IP → HTTPS Web`) with automatic diagnosis hints and before/after verification.
-  - **4 smart repair modes**: Quick Internet Fix, Proxy & Kill-Switch Rescue, Restart Adapters & Services, and Deep TCP/IP Stack Repair (keeps firewall rules).
-  - 13 individual one-click fix tools including DNS switching (**Cloudflare / Google / Quad9 / DHCP**), Flush/Register DNS, ARP, NetBIOS, DHCP release/renew, WinHTTP/System proxy reset, and IPv6/Teredo reset.
+- **Permanent Per-App & Per-Connection QoS Priority**
+  - Set **High (DSCP 46)**, **Standard (DSCP 16)**, or **Low (DSCP 8)** QoS priority or **Remove QoS Policy** from both the app context menu and each individual connection row.
+  - Policies are written to **both** `-PolicyStore ActiveStore` (immediate effect) and `-PolicyStore localhost` (OS persistence), and saved in `AppConfig.QosPolicies` to be re-applied automatically on startup across Windows restarts (including Home editions).
 
-- **Firewall Manager — Complete Rules Control**
-  - Shows **all existing Windows/system rules and WinNetControl rules** with live **Domain / Private / Public ON/OFF** status dots.
-  - Per-row **Enable / Disable toggle**, **Details inspector**, multi-dimensional filters (**Origin, Direction, Action, State**), full-field search, full **Allow/Block** rule builder, and **JSON/CSV export**.
+- **Multi-Adapter LAN Scanner**
+  - Select **All Connected Adapters** or any individual active IPv4 adapter with a refresh button.
+  - Supports single or comma-separated CIDRs with safe prefix clamping (`< /23` → `/24`) to prevent hangs on broad virtual subnets.
+  - Displays a dedicated **Adapter** badge column on every discovered device row.
 
-- **Network Optimizer Upgrade**
-  - 4 one-click profiles (**Gaming / Low Ping**, **Max Throughput**, **Balanced**, **Restore Defaults**).
-  - **Congestion Provider** (`CUBIC` / `CTCP` / `Default`), **Initial RTO & SYN Retransmits**, live status readouts, batched Nagle toggle, and **Optimal MTU Discovery** with 1-click Apply.
-
-- **Full Native System Tray & Windows Notifications**
-  - Native Win32 system tray icon with **left-click restore**, Explorer restart recovery, **close-to-tray** option, live speed header & tooltip, and rich right-click options menu (**Quick Open**, **Block New Apps**, **Minimize to Tray on Close**, **Start with Windows**, **Emergency Kill Switch**, **Flush DNS**, **Refresh**, **Restore Internet**, **Exit**).
-  - Switched in-app `InfoBar` popups to **native Windows notifications** with quiet-time support and 30-second deduplication.
+- **Per-App Connection Inspector & Clickable Notifications**
+  - Redesigned expanded connection inspector card with summary pills (`PID`, `Internet`, `Local`, `Listen`, `Blocked`, `Closing`), **Freeze/Resume**, **Details**, **Copy All**, **Folder**, **Clear Closed**, widened local IP column, and hover-freeze to stop rows jumping while reading or right-clicking.
+  - Clicking a native Windows balloon notification now opens that app's **App Detail dialog** directly (`NIN_BALLOONUSERCLICK`).
 
 ## Fixes & Stability 🛠️
-- **Connection Manager redesign:** Aligned columns, non-clipping app names & badges, distinct HTTP Inspector/Capture icons, decluttered **More ▾** overflow menu, `Active` / `Internet` / `Local` quick chips, new sort options (`Total Speed`, `Connections`, `Blocked First`), fixed `Foreign` IP filter (`172.*` bug), and preferred real NIC names over `Loopback`.
-- **Smooth connection & app list stability:** Hysteresis state machine for local/internet sockets, 3-tick process grace window, O(n) in-place diffing (`ReferenceEqualityComparer`), 1 KB/s quantized sort keys, `KeepScrollOffset`, and bare `ContentPresenter` templates.
-- **Top network meter:** Removed opacity blinking strobe, fixed the health dot to reflect real connectivity / Kill Switch status, added active/idle colors, peak tooltips, and click-to-open shortcuts.
-- **Eliminated blocked-app notification spam:** Guarded `ToggleSwitch.Toggled` during row virtualization, removed duplicate undo toast, baseline-seeded Dashboard alerts, and added global 30s deduplication.
-- **Critical service fixes:** Fixed `ElevatedRunner` pipe deadlocks and non-netsh executable routing (`ipconfig`, `route`, `reg.exe`, `arp`), `RoutingPage` route commands, `DiagnosticsPage` cross-thread crash & off-by-one, `DnsManagerPage` UDP receive hang, `OptimizerPage` `0xffffffff` throttling bug & race condition, `FirewallService` exact `RuleExists` match, and `DashboardPage` HTTPS public IP/ISP lookup (`ipwho.is`).
+- **HTTP Inspector & internet recovery:** Moved proxy port from `8080` to `8899`, loopback-bound listener, added root certificate trust check (pass-through when untrusted), thread-safe target tracking, automatic proxy stop & system proxy cleanup when closing or disabling the last app, and cleared legacy `:8080` / `:8899` settings on startup/exit. Fixed the **HTTP Inspector** button navigation and removed unpackaged `ApplicationData.Current` crash in `OnHttpCaptureToggled`.
+- **Lag, flickering & UI thread fixes:** Cached scope brushes, single-pass `RefreshConnectionStats()` notifications, kept open sockets at full opacity (`0.52` only when disconnected), calm append + quantized ~20s sort, IPv6 `LastIndexOf(':')` fix, and marshaled `svchost` metadata updates onto the UI thread (`COMException 0x8001010E`).
+- **GeoIP cleanup:** Removed regional-indicator flag emojis that rendered as duplicated letters on Windows (`"IN IN"`, `"US US"`), fixed `"172.2"` private IP prefix detection, and removed duplicate background lookups.
+- **Single-instance tray restore & WFP crash fix:** Launching the app when already running in the tray now broadcasts `WinNetControl_ShowMainWindow` to bring it forward. Added null guards in `WfpFiltersPage` to prevent `NullReferenceException` during initialization.

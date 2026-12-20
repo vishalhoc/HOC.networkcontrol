@@ -20,9 +20,10 @@ public static class GeoIpService
     // ── Private/Reserved IP prefixes — no lookup needed ───────────────────────
     private static readonly string[] _privateRanges =
     {
-        "0.", "10.", "100.64.", "127.", "169.254.", "172.16.", "172.17.",
-        "172.18.", "172.19.", "172.2", "172.30.", "172.31.", "192.0.",
-        "192.168.", "198.51.", "203.0.", "224.", "240.", "255.", "::"
+        "0.", "10.", "100.64.", "127.", "169.254.",
+        "172.16.", "172.17.", "172.18.", "172.19.", "172.20.", "172.21.", "172.22.",
+        "172.23.", "172.24.", "172.25.", "172.26.", "172.27.", "172.28.", "172.29.",
+        "172.30.", "172.31.", "192.0.", "192.168.", "198.51.", "203.0.", "224.", "240.", "255.", "::"
     };
 
     // ── Public API ────────────────────────────────────────────────────────────
@@ -46,9 +47,7 @@ public static class GeoIpService
             return "";
         }
 
-        // Return empty for now; kick off background fetch
-        _cache[ip] = "";   // placeholder prevents duplicate requests
-        _ = FetchAsync(ip);
+        // Return cached value only; caller (EnrichGeoIp) triggers GetCountryLabelAsync to avoid duplicate requests.
         return "";
     }
 
@@ -88,11 +87,11 @@ public static class GeoIpService
                 && status.GetString() == "success"
                 && doc.RootElement.TryGetProperty("countryCode", out var cc))
             {
-                string code  = cc.GetString() ?? "";
-                string flag  = CountryCodeToFlag(code);
-                string label = $"{flag} {code}";
-                _cache[ip] = label;
-                return label;
+                string code  = (cc.GetString() ?? "").Trim().ToUpperInvariant();
+                // Windows Segoe UI renders regional-indicator emojis as ASCII letters ("IN IN");
+                // return the clean ISO-2 country code instead.
+                _cache[ip] = code;
+                return code;
             }
         }
         catch { /* swallow — geo-IP is best-effort */ }

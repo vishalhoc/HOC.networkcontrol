@@ -30,6 +30,7 @@ public sealed partial class AppDetailDialog : ContentDialog
 
         LoadAppIcon();
         PopulateProcessInfo();
+        PopulateAdapterLock();
         PopulateDetails();
 
         _updateTimer = this.DispatcherQueue.CreateTimer();
@@ -98,6 +99,87 @@ public sealed partial class AppDetailDialog : ContentDialog
 
         // Connections
         DetailConnList.ItemsSource = _process.Connections;
+    }
+
+    // ── Per-App Network Adapter Lock ──────────────────────────────────────────
+    private void PopulateAdapterLock()
+    {
+        try
+        {
+            AdapterLockCombo.Items.Clear();
+            AdapterLockCombo.Items.Add("Default (Any Adapter)");
+
+            var adapters = AdapterRoutingService.GetActiveAdapters();
+            foreach (var a in adapters)
+                AdapterLockCombo.Items.Add(a.Name);
+
+            string? saved = null;
+            if (App.MainWindow?.ViewModel?.CurrentConfig?.PreferredAdapters != null)
+                App.MainWindow.ViewModel.CurrentConfig.PreferredAdapters.TryGetValue(_process.ProcessName, out saved);
+
+            if (!string.IsNullOrWhiteSpace(saved) && AdapterLockCombo.Items.Contains(saved))
+                AdapterLockCombo.SelectedItem = saved;
+            else
+                AdapterLockCombo.SelectedIndex = 0;
+
+            AdapterLockStatus.Text = string.IsNullOrWhiteSpace(saved)
+                ? "Currently allowed on any network adapter."
+                : $"Locked to '{saved}' (blocked on other active adapters).";
+        }
+        catch { }
+    }
+
+    private async void OnApplyAdapterLock(object sender, RoutedEventArgs e)
+    {
+        string picked = AdapterLockCombo.SelectedItem?.ToString() ?? "Default (Any Adapter)";
+        bool isClear = picked.StartsWith("Default", StringComparison.OrdinalIgnoreCase);
+        string? alias = isClear ? null : picked;
+
+        AdapterLockApplyBtn.IsEnabled = false;
+        AdapterLockStatus.Text = isClear ? "Clearing adapter routing & firewall blocks…" : $"Preparing bound proxy on '{picked}'…";
+
+        var (ok, port, msg) = await System.Threading.Tasks.Task.Run(() =>
+            AdapterRoutingService.SetAppPreferredAdapter(_process.ProcessName, _process.ProcessPath ?? "", alias));
+
+        if (ok && App.MainWindow?.ViewModel != null)
+        {
+            var dict = App.MainWindow.ViewModel.CurrentConfig.PreferredAdapters;
+            if (isClear) dict.Remove(_process.ProcessName);
+            else dict[_process.ProcessName] = picked;
+            App.MainWindow.ViewModel.SaveConfig();
+        }
+
+        AdapterLockStatus.Text = ok ? $"✅ {msg}" : $"❌ {msg}";
+        AdapterLockApplyBtn.IsEnabled = true;
+    }
+
+    private async void OnLaunchOnAdapter(object sender, RoutedEventArgs e)
+    {
+        string picked = AdapterLockCombo.SelectedItem?.ToString() ?? "Default (Any Adapter)";
+        if (picked.StartsWith("Default", StringComparison.OrdinalIgnoreCase))
+        {
+            AdapterLockStatus.Text = "Pick a specific adapter (e.g. WiFi or Ethernet 2) first.";
+            return;
+        }
+
+        AdapterLaunchBtn.IsEnabled = false;
+        AdapterLockStatus.Text = $"Clearing old blocks & relaunching '{_process.ProcessName}' on '{picked}'…";
+
+        var (ok, msg) = await System.Threading.Tasks.Task.Run(() =>
+        {
+            // Ensure no blocking NicLock rules interfere
+            AdapterRoutingService.SetAppPreferredAdapter(_process.ProcessName, _process.ProcessPath ?? "", picked);
+            return AdapterRoutingService.LaunchAppOnAdapter(_process.ProcessName, _process.ProcessPath ?? "", picked, closeExisting: true);
+        });
+
+        if (ok && App.MainWindow?.ViewModel != null)
+        {
+            App.MainWindow.ViewModel.CurrentConfig.PreferredAdapters[_process.ProcessName] = picked;
+            App.MainWindow.ViewModel.SaveConfig();
+        }
+
+        AdapterLockStatus.Text = ok ? $"✅ {msg}" : $"❌ {msg}";
+        AdapterLaunchBtn.IsEnabled = true;
     }
 
     // ── Process Info section ──────────────────────────────────────────────────

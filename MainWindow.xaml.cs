@@ -121,6 +121,24 @@ public sealed partial class MainWindow : Window
             HookCloseToTray();
         });
 
+        // Clean up any stale firewall NicLock rules from older builds (prevents ERR_NETWORK_ACCESS_DENIED)
+        // and restore bound per-adapter proxies for any saved PreferredAdapters.
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            Core.AdapterRoutingService.ClearAllNicLockRules();
+            foreach (var nic in ViewModel.CurrentConfig.PreferredAdapters.Values
+                .Where(v => !string.IsNullOrWhiteSpace(v))
+                .Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                Core.AdapterProxyService.EnsureProxyForAdapter(nic);
+            }
+            if (ViewModel.CurrentConfig.QosPolicies.Count > 0)
+            {
+                var snap = ViewModel.CurrentConfig.QosPolicies.ToList();
+                _ = Core.QosPolicyService.ReapplySavedPoliciesAsync(snap);
+            }
+        });
+
         // Keyboard shortcuts
         if (this.Content is FrameworkElement root)
             root.KeyDown += OnGlobalKeyDown;
@@ -131,6 +149,7 @@ public sealed partial class MainWindow : Window
         // Save window bounds before anything else disposes (Imp#29)
         SaveWindowBounds();
         try { ViewModel.ProxyService.Stop(); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[MainWindow] Error: {ex.Message}"); }
+        try { Core.AdapterProxyService.StopAll(); } catch { }
         try { _tray?.Dispose(); _tray = null; } catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[MainWindow] Error: {ex.Message}"); }
         try { _headerDebounce?.Dispose(); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[MainWindow] Error: {ex.Message}"); }
         try { _healthCheckTimer?.Dispose(); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[MainWindow] Error: {ex.Message}"); }
@@ -355,6 +374,14 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    // Cached header speed brushes (avoids allocating new SolidColorBrush on every tick)
+    private static readonly Microsoft.UI.Xaml.Media.SolidColorBrush _meterIdleBrush =
+        new(Microsoft.UI.ColorHelper.FromArgb(255, 148, 163, 184)); // #94A3B8
+    private static readonly Microsoft.UI.Xaml.Media.SolidColorBrush _meterUpActiveBrush =
+        new(Microsoft.UI.ColorHelper.FromArgb(255, 59, 130, 246));  // #3B82F6
+    private static readonly Microsoft.UI.Xaml.Media.SolidColorBrush _meterDownActiveBrush =
+        new(Microsoft.UI.ColorHelper.FromArgb(255, 16, 185, 129));  // #10B981
+
     // ── Non-blinking in-place top network meter update ────────────────────────
     private void FlushHeaderAnimation()
     {
@@ -362,17 +389,18 @@ public sealed partial class MainWindow : Window
         HeaderDownText.Text  = _pendingDown;
         HeaderTotalText.Text = _pendingTotal;
 
-        // Subtle activity color coding: vivid when transferring, muted gray when idle
-        var idleColor = Microsoft.UI.ColorHelper.FromArgb(255, 148, 163, 184); // #94A3B8
-        var upColor   = _pendingUpRaw   >= 1 ? Microsoft.UI.ColorHelper.FromArgb(255, 59, 130, 246) : idleColor; // #3B82F6
-        var downColor = _pendingDownRaw >= 1 ? Microsoft.UI.ColorHelper.FromArgb(255, 16, 185, 129) : idleColor; // #10B981
-
-        var upBrush   = new Microsoft.UI.Xaml.Media.SolidColorBrush(upColor);
-        var downBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(downColor);
-        HeaderUpText.Foreground   = upBrush;
-        HeaderUpIcon.Foreground   = upBrush;
-        HeaderDownText.Foreground = downBrush;
-        HeaderDownIcon.Foreground = downBrush;
+        var upBrush   = _pendingUpRaw   >= 1 ? _meterUpActiveBrush   : _meterIdleBrush;
+        var downBrush = _pendingDownRaw >= 1 ? _meterDownActiveBrush : _meterIdleBrush;
+        if (!ReferenceEquals(HeaderUpText.Foreground, upBrush))
+        {
+            HeaderUpText.Foreground = upBrush;
+            HeaderUpIcon.Foreground = upBrush;
+        }
+        if (!ReferenceEquals(HeaderDownText.Foreground, downBrush))
+        {
+            HeaderDownText.Foreground = downBrush;
+            HeaderDownIcon.Foreground = downBrush;
+        }
 
         string tip = $"↑ Upload: {_pendingUp} (Peak: {FormatMeterSpeed(_peakUpBps)})\n" +
                      $"↓ Download: {_pendingDown} (Peak: {FormatMeterSpeed(_peakDownBps)})\n" +
@@ -596,14 +624,68 @@ public sealed partial class MainWindow : Window
                 MinimizeToTrayOnClose = ViewModel.CurrentConfig.MinimizeToTrayOnClose,
                 StartWithWindows      = ViewModel.StartWithWindows,
                 KillSwitchActive      = _killSwitchActive,
-                SpeedHeader           = $"WinNetControl  \u2191{ViewModel.GlobalUploadText}  \u2193{ViewModel.GlobalDownloadText}"
+                SpeedHeader           = $"WinNetControl  \u2191{ViewModel.GlobalUploadText}  \u2193{ViewModel.GlobalDownloadText}",
+                DefaultAdapterName    = ViewModel.CurrentConfig.DefaultNetworkAdapter,
+                ActiveAdapters        = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+                    .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up
+                             && n.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Loopback
+                             && n.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Tunnel)
+                    .Select(n => n.Name)
+                    .OrderBy(n => n)
+                    .ToList()
             });
             _tray.SetCommandHandler(HandleTrayCommand);
+            _tray.SetBalloonClickHandler(OnBalloonClicked);
+            _tray.SetRestoreWindowHandler(RestoreFromTray);
+            _tray.SetDefaultAdapterSelectedHandler(OnTrayDefaultAdapterSelected);
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[MainWindow] TrayService error: {ex.Message}");
         }
+    }
+
+    private async void OnBalloonClicked(string? appName)
+    {
+        RestoreFromTray();
+        if (string.IsNullOrWhiteSpace(appName))
+        {
+            NavigateTo("Connections");
+            return;
+        }
+
+        // Navigate to Connections and open AppDetailDialog for that exact app
+        NavigateTo("Connections");
+        var proc = ViewModel.Processes.FirstOrDefault(p =>
+            string.Equals(p.ProcessName, appName, StringComparison.OrdinalIgnoreCase));
+        if (proc == null) return;
+
+        try
+        {
+            var dlg = new AppDetailDialog(
+                proc,
+                blockCallback:   p => ViewModel.ToggleBlock(p),
+                unblockCallback: p => ViewModel.ToggleBlock(p))
+            {
+                XamlRoot = this.Content.XamlRoot
+            };
+            await dlg.ShowAsync();
+        }
+        catch { }
+    }
+
+    private async void OnTrayDefaultAdapterSelected(string adapterName)
+    {
+        var (ok, msg) = await System.Threading.Tasks.Task.Run(() =>
+            Core.AdapterRoutingService.SetSystemDefaultAdapter(adapterName));
+        if (ok)
+        {
+            ViewModel.CurrentConfig.DefaultNetworkAdapter = adapterName;
+            ViewModel.SaveConfig();
+        }
+        _tray?.ShowBalloon("Default Adapter", msg,
+            ok ? Core.TrayBalloonIcon.Info : Core.TrayBalloonIcon.Warning,
+            silent: ok);
     }
 
     private void HookCloseToTray()
@@ -862,8 +944,9 @@ public sealed partial class MainWindow : Window
     /// <summary>
     /// Public API: pages and services call this to surface a notification in the bell flyout.
     /// Safe to call from any thread — marshals to UI thread internally.
+    /// Optional <paramref name="targetAppName"/> lets clicking the Windows notification open that app's detail dialog.
     /// </summary>
-    public void AddAlert(string title, string body, string iconGlyph = "\uE7BA", string color = "#F59E0B")
+    public void AddAlert(string title, string body, string iconGlyph = "\uE7BA", string color = "#F59E0B", string? targetAppName = null)
     {
         DispatcherQueue.TryEnqueue(() =>
         {
@@ -902,7 +985,8 @@ public sealed partial class MainWindow : Window
                 InitTrayService();
                 _tray?.ShowBalloon(title, body,
                     isWarn ? Core.TrayBalloonIcon.Warning : Core.TrayBalloonIcon.Info,
-                    silent: !isWarn);
+                    silent: !isWarn,
+                    appName: targetAppName);
             }
         });
     }

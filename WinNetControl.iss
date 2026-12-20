@@ -1,5 +1,5 @@
 [Setup]
-#define MyAppVersion "3.4.0"
+#define MyAppVersion "3.5.0"
 AppName=WinNetControl
 AppVersion={#MyAppVersion}
 AppPublisher=Vishal

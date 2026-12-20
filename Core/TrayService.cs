@@ -37,6 +37,8 @@ public sealed class TrayMenuState
     public bool   StartWithWindows      { get; set; }
     public bool   KillSwitchActive      { get; set; }
     public string SpeedHeader           { get; set; } = "WinNetControl";
+    public string DefaultAdapterName    { get; set; } = "Automatic";
+    public System.Collections.Generic.List<string> ActiveAdapters { get; set; } = new();
 }
 
 /// <summary>
@@ -156,6 +158,7 @@ public sealed class TrayService : IDisposable
     private const uint WM_LBUTTONDBLCLK = 0x0203;
     private const uint WM_RBUTTONUP     = 0x0205;
     private const uint WM_CONTEXTMENU   = 0x007B;
+    private const uint NIN_BALLOONUSERCLICK = 0x0405;
     private const uint WM_TRAYICON      = 0x8000 + 0x123;
 
     private const uint MF_STRING    = 0x0000;
@@ -188,6 +191,8 @@ public sealed class TrayService : IDisposable
     private const nuint CMD_FLUSH_DNS      = 1030;
     private const nuint CMD_REFRESH_CONNS  = 1031;
     private const nuint CMD_RESTORE_INET   = 1032;
+    private const nuint CMD_ADAPTER_AUTO   = 1100;
+    private const nuint CMD_ADAPTER_BASE   = 1101;
     private const nuint CMD_EXIT           = 1099;
 
     // ── Fields ────────────────────────────────────────────────────────────────
@@ -197,6 +202,7 @@ public sealed class TrayService : IDisposable
     private readonly nint _hWnd;
     private readonly nint _hIcon;
     private readonly uint _taskbarCreatedMsg;
+    private readonly uint _showWindowMsg;
     private readonly Timer _updateTimer;
     private readonly DispatcherQueue _dq;
     private readonly SUBCLASSPROC _subclassProc; // keep rooted so GC cannot collect!
@@ -204,12 +210,17 @@ public sealed class TrayService : IDisposable
     private Func<string>? _tooltipProvider;
     private Func<TrayMenuState>? _stateProvider;
     private Action<TrayCommand>? _commandHandler;
+    private Action<string?>? _balloonClickHandler;
+    private Action? _restoreWindowHandler;
+    private Action<string>? _defaultAdapterSelectedHandler;
+    private string? _lastBalloonAppName;
 
     public TrayService(nint mainHwnd, DispatcherQueue dq)
     {
         _hWnd = mainHwnd;
         _dq   = dq;
         _taskbarCreatedMsg = RegisterWindowMessage("TaskbarCreated");
+        _showWindowMsg     = RegisterWindowMessage("WinNetControl_ShowMainWindow");
 
         _hIcon = LoadAppIcon(out _ownsIcon);
 
@@ -238,15 +249,19 @@ public sealed class TrayService : IDisposable
     public void SetTooltipProvider(Func<string> provider) => _tooltipProvider = provider;
     public void SetStateProvider(Func<TrayMenuState> provider) => _stateProvider = provider;
     public void SetCommandHandler(Action<TrayCommand> handler) => _commandHandler = handler;
+    public void SetBalloonClickHandler(Action<string?> handler) => _balloonClickHandler = handler;
+    public void SetRestoreWindowHandler(Action handler) => _restoreWindowHandler = handler;
+    public void SetDefaultAdapterSelectedHandler(Action<string> handler) => _defaultAdapterSelectedHandler = handler;
 
     public void ShowBalloon(string title, string message, bool isWarning = false)
-        => ShowBalloon(title, message, isWarning ? TrayBalloonIcon.Warning : TrayBalloonIcon.Info, silent: !isWarning);
+        => ShowBalloon(title, message, isWarning ? TrayBalloonIcon.Warning : TrayBalloonIcon.Info, silent: !isWarning, appName: null);
 
-    public void ShowBalloon(string title, string message, TrayBalloonIcon icon, bool silent = false)
+    public void ShowBalloon(string title, string message, TrayBalloonIcon icon, bool silent = false, string? appName = null)
     {
         if (!_added) return;
         try
         {
+            _lastBalloonAppName = string.IsNullOrWhiteSpace(appName) ? null : appName;
             uint flags = icon switch
             {
                 TrayBalloonIcon.Warning => NIIF_WARNING,
@@ -312,6 +327,12 @@ public sealed class TrayService : IDisposable
             return 0;
         }
 
+        if (uMsg == _showWindowMsg && _showWindowMsg != 0)
+        {
+            _dq.TryEnqueue(() => _restoreWindowHandler?.Invoke());
+            return 0;
+        }
+
         if (uMsg == WM_TRAYICON)
         {
             uint mouseMsg = (uint)(lParam.ToInt64() & 0xFFFF);
@@ -325,6 +346,12 @@ public sealed class TrayService : IDisposable
                 _dq.TryEnqueue(ShowContextMenu);
                 return 0;
             }
+            if (mouseMsg == NIN_BALLOONUSERCLICK)
+            {
+                string? targetApp = _lastBalloonAppName;
+                _dq.TryEnqueue(() => _balloonClickHandler?.Invoke(targetApp));
+                return 0;
+            }
         }
 
         return DefSubclassProc(hWnd, uMsg, wParam, lParam);
@@ -336,6 +363,7 @@ public sealed class TrayService : IDisposable
 
         nint menu = CreatePopupMenu();
         nint navSub = CreatePopupMenu();
+        nint nicSub = CreatePopupMenu();
         if (menu == 0) return;
 
         try
@@ -359,6 +387,18 @@ public sealed class TrayService : IDisposable
             AppendMenu(navSub, MF_STRING, CMD_NAV_FIX,       "Internet Fix & Repair");
             AppendMenu(navSub, MF_STRING, CMD_NAV_OPTIMIZER, "Network Optimizer");
             AppendMenu(menu, MF_POPUP, (nuint)navSub, "Quick Open");
+
+            // Global Default Network Adapter submenu
+            bool isAuto = string.IsNullOrWhiteSpace(state.DefaultAdapterName)
+                       || state.DefaultAdapterName.Equals("Automatic", StringComparison.OrdinalIgnoreCase);
+            AppendMenu(nicSub, MF_STRING | (isAuto ? MF_CHECKED : 0), CMD_ADAPTER_AUTO, "Automatic (Windows Default)");
+            for (int i = 0; i < state.ActiveAdapters.Count && i < 20; i++)
+            {
+                string nicName = state.ActiveAdapters[i];
+                bool isCur = !isAuto && string.Equals(state.DefaultAdapterName, nicName, StringComparison.OrdinalIgnoreCase);
+                AppendMenu(nicSub, MF_STRING | (isCur ? MF_CHECKED : 0), CMD_ADAPTER_BASE + (nuint)i, nicName);
+            }
+            AppendMenu(menu, MF_POPUP, (nuint)nicSub, "Default Adapter");
             AppendMenu(menu, MF_SEPARATOR, 0, null);
 
             // Live option toggles with checkmarks
@@ -404,11 +444,28 @@ public sealed class TrayService : IDisposable
                 _                 => null
             };
 
+            if ((nuint)cmd == CMD_ADAPTER_AUTO)
+            {
+                _dq.TryEnqueue(() => _defaultAdapterSelectedHandler?.Invoke("Automatic"));
+                return;
+            }
+            if ((nuint)cmd >= CMD_ADAPTER_BASE && (nuint)cmd < CMD_ADAPTER_BASE + 20)
+            {
+                int idx = (int)((nuint)cmd - CMD_ADAPTER_BASE);
+                if (idx >= 0 && idx < state.ActiveAdapters.Count)
+                {
+                    string picked = state.ActiveAdapters[idx];
+                    _dq.TryEnqueue(() => _defaultAdapterSelectedHandler?.Invoke(picked));
+                    return;
+                }
+            }
+
             if (mapped.HasValue)
                 DispatchCommand(mapped.Value);
         }
         finally
         {
+            if (nicSub != 0) DestroyMenu(nicSub);
             if (navSub != 0) DestroyMenu(navSub);
             DestroyMenu(menu);
         }

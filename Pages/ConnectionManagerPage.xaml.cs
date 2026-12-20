@@ -150,6 +150,53 @@ public sealed partial class ConnectionManagerPage : Page
         });
     }
 
+    // ── Global Default Network Adapter flyout ─────────────────────────────────
+    private void OnDefaultAdapterFlyoutOpening(object sender, object e)
+    {
+        if (DefaultAdapterFlyout == null) return;
+        DefaultAdapterFlyout.Items.Clear();
+
+        string current = ViewModel?.CurrentConfig?.DefaultNetworkAdapter ?? "Automatic";
+        bool isAuto = string.IsNullOrWhiteSpace(current) || current.Equals("Automatic", StringComparison.OrdinalIgnoreCase);
+
+        var autoItem = new ToggleMenuFlyoutItem { Text = "Automatic (Windows Default)", IsChecked = isAuto };
+        autoItem.Click += async (_, _) => await ApplySystemDefaultAdapterAsync("Automatic");
+        DefaultAdapterFlyout.Items.Add(autoItem);
+        DefaultAdapterFlyout.Items.Add(new MenuFlyoutSeparator());
+
+        var adapters = AdapterRoutingService.GetActiveAdapters();
+        if (adapters.Count == 0)
+        {
+            DefaultAdapterFlyout.Items.Add(new MenuFlyoutItem { Text = "(No active adapters)", IsEnabled = false });
+            return;
+        }
+
+        foreach (var a in adapters)
+        {
+            string alias = a.Name;
+            var item = new ToggleMenuFlyoutItem
+            {
+                Text = a.DisplayLabel,
+                IsChecked = !isAuto && string.Equals(current, alias, StringComparison.OrdinalIgnoreCase)
+            };
+            item.Click += async (_, _) => await ApplySystemDefaultAdapterAsync(alias);
+            DefaultAdapterFlyout.Items.Add(item);
+        }
+    }
+
+    private async System.Threading.Tasks.Task ApplySystemDefaultAdapterAsync(string adapterName)
+    {
+        var (ok, msg) = await System.Threading.Tasks.Task.Run(() =>
+            AdapterRoutingService.SetSystemDefaultAdapter(adapterName));
+        if (ok && ViewModel != null)
+        {
+            ViewModel.CurrentConfig.DefaultNetworkAdapter = adapterName;
+            ViewModel.SaveConfig();
+            DefaultAdapterBtnText.Text = adapterName == "Automatic" ? "Default NIC" : adapterName;
+        }
+        App.MainWindow?.ShowToast("Default Adapter", msg, ok ? "info" : "warning");
+    }
+
     // ── Force Refresh ──────────────────────────────────────────────────────────
     private void OnForceRefresh(object sender, RoutedEventArgs e) => ViewModel?.ForceRefresh();
 
@@ -326,20 +373,20 @@ public sealed partial class ConnectionManagerPage : Page
 
             ViewModel.ToggleBlock(process);
 
-            // Emit exactly ONE alert (bell history + native Windows notification).
+            // Emit exactly ONE alert (bell history + clickable native Windows notification).
             if (process.IsBlocked)
             {
                 App.MainWindow?.AddAlert(
                     "App Blocked",
                     $"{process.ProcessName} is now blocked from network access.",
-                    "\uF140", "#EF4444");
+                    "\uF140", "#EF4444", process.ProcessName);
             }
             else
             {
                 App.MainWindow?.AddAlert(
                     "App Unblocked",
                     $"{process.ProcessName} has been unblocked.",
-                    "\uE785", "#10B981");
+                    "\uE785", "#10B981", process.ProcessName);
             }
         }
     }
@@ -392,7 +439,164 @@ public sealed partial class ConnectionManagerPage : Page
             var dp = new DataPackage();
             dp.SetText(conn.RemoteAddressPort);
             Clipboard.SetContent(dp);
+            App.MainWindow?.ShowToast("Copied", $"Remote: {conn.RemoteAddressPort}", "info");
         }
+    }
+
+    private void OnCopyConnectionLocalAddress(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuFlyoutItem item && item.DataContext is ProcessConnection conn)
+        {
+            var dp = new DataPackage();
+            dp.SetText(conn.LocalAddressPort);
+            Clipboard.SetContent(dp);
+            App.MainWindow?.ShowToast("Copied", $"Local: {conn.LocalAddressPort}", "info");
+        }
+    }
+
+    private void OnCopyConnectionFullLine(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuFlyoutItem item && item.DataContext is ProcessConnection conn)
+        {
+            string line = $"{conn.Protocol} {conn.DirectionText} {conn.ScopeLabel} {conn.NormalizedState} " +
+                          $"{conn.LocalAddressPort} -> {conn.RemoteDisplayText} {conn.GeoCountry} " +
+                          $"UP={conn.UploadSpeed:F1}KB/s DN={conn.DownloadSpeed:F1}KB/s";
+            var dp = new DataPackage();
+            dp.SetText(line.Trim());
+            Clipboard.SetContent(dp);
+            App.MainWindow?.ShowToast("Copied", "Connection details copied to clipboard.", "info");
+        }
+    }
+
+    private async void OnConnectionBlockRemoteIp(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuFlyoutItem item || item.DataContext is not ProcessConnection conn) return;
+        string ip = conn.RemoteAddress?.Trim() ?? "";
+        if (!System.Net.IPAddress.TryParse(ip, out _))
+        {
+            App.MainWindow?.ShowToast("Firewall", "No valid remote IP to block.", "warning");
+            return;
+        }
+        string safeIp = ip.Replace(':', '-').Replace('.', '-');
+        string ruleName = $"WinNetControl_ConnOut_QuickIp_{safeIp}";
+        var (ok, err) = await System.Threading.Tasks.Task.Run(() => FirewallService.AddOutboundBlockRule(ruleName, ip));
+        App.MainWindow?.AddAlert(
+            ok ? "IP Blocked" : "Block IP Failed",
+            ok ? $"Outbound traffic to {ip} is now blocked." : err,
+            ok ? "\uF140" : "\uE7BA",
+            ok ? "#EF4444" : "#F59E0B");
+    }
+
+    // ── Per-App Expanded Connection Panel Quick Actions ───────────────────────
+    private async void OnAppPanelDetails(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not ProcessNetworkInfo proc) return;
+        var dialog = new AppDetailDialog(
+            proc,
+            blockCallback:   p => ViewModel.ToggleBlock(p),
+            unblockCallback: p => ViewModel.ToggleBlock(p))
+        {
+            XamlRoot = this.XamlRoot
+        };
+        await dialog.ShowAsync();
+    }
+
+    private void OnAppPanelCopyAll(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not ProcessNetworkInfo proc) return;
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"App: {proc.ProcessName} (PID {proc.ProcessId}) - {proc.ProcessPath}");
+        foreach (var c in proc.Connections)
+        {
+            sb.AppendLine($"{c.Protocol,-4} {c.DirectionText,-3} {c.ScopeLabel,-8} {c.NormalizedState,-11} {c.LocalAddressPort} -> {c.RemoteDisplayText} {c.GeoCountry}".TrimEnd());
+        }
+        var dp = new DataPackage();
+        dp.SetText(sb.ToString());
+        Clipboard.SetContent(dp);
+        App.MainWindow?.ShowToast("Copied", $"{proc.Connections.Count} connection(s) copied for {proc.ProcessName}.", "info");
+    }
+
+    private async System.Threading.Tasks.Task ApplyAppAdapterAsync(ProcessNetworkInfo proc, string? adapterAlias)
+    {
+        var (ok, port, msg) = await System.Threading.Tasks.Task.Run(() =>
+        {
+            var res = AdapterRoutingService.SetAppPreferredAdapter(proc.ProcessName, proc.ProcessPath ?? "", adapterAlias);
+            if (res.ok && !string.IsNullOrWhiteSpace(adapterAlias) && !string.IsNullOrWhiteSpace(proc.ProcessPath))
+            {
+                var launch = AdapterRoutingService.LaunchAppOnAdapter(proc.ProcessName, proc.ProcessPath, adapterAlias, closeExisting: true);
+                return (launch.ok, res.proxyPort, launch.message);
+            }
+            return res;
+        });
+
+        if (ok && ViewModel != null)
+        {
+            if (string.IsNullOrWhiteSpace(adapterAlias))
+            {
+                ViewModel.CurrentConfig.PreferredAdapters.Remove(proc.ProcessName);
+                proc.AdapterName = ""; // let next poll restore natural NIC name
+            }
+            else
+            {
+                ViewModel.CurrentConfig.PreferredAdapters[proc.ProcessName] = adapterAlias;
+                proc.AdapterName = $"{adapterAlias} \u21C4";
+            }
+            ViewModel.SaveConfig();
+        }
+        App.MainWindow?.AddAlert(
+            ok ? "Adapter Routing Updated" : "Adapter Routing Failed",
+            msg,
+            ok ? "\uE839" : "\uE7BA",
+            ok ? "#10B981" : "#F59E0B",
+            proc.ProcessName);
+    }
+
+    private void OnAppPanelOpenFolder(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not ProcessNetworkInfo proc) return;
+        if (string.IsNullOrWhiteSpace(proc.ProcessPath) || !System.IO.File.Exists(proc.ProcessPath))
+        {
+            App.MainWindow?.ShowToast("Open Folder", "Executable path is unavailable for this process.", "warning");
+            return;
+        }
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                "explorer.exe", $"/select,\"{proc.ProcessPath}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            App.MainWindow?.ShowToast("Open Folder", ex.Message, "error");
+        }
+    }
+
+    private void OnConnListPointerEntered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is ProcessNetworkInfo proc)
+            proc.IsConnectionsHovered = true;
+    }
+
+    private void OnConnListPointerExited(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is ProcessNetworkInfo proc)
+            proc.IsConnectionsHovered = false;
+    }
+
+    private void OnAppPanelClearClosed(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not ProcessNetworkInfo proc) return;
+        int removed = 0;
+        for (int i = proc.Connections.Count - 1; i >= 0; i--)
+        {
+            var c = proc.Connections[i];
+            if (!c.IsPinned && (c.DisconnectedAt != DateTime.MinValue || c.NormalizedState == "CLOSED"))
+            {
+                proc.Connections.RemoveAt(i);
+                removed++;
+            }
+        }
+        proc.RefreshConnectionStats();
+        App.MainWindow?.ShowToast("Connections", removed > 0 ? $"Cleared {removed} closed connection(s)." : "No closed connections to clear.", "info");
     }
 
     // ── Pin ───────────────────────────────────────────────────────────────────
@@ -410,19 +614,16 @@ public sealed partial class ConnectionManagerPage : Page
             ViewModel.ToggleHttpCapture(process);
             if (process.IsHttpCaptureEnabled)
             {
-                var w = new HttpInspectorWindow(ViewModel, process.ProcessId, process.ProcessName);
-                var settings = Windows.Storage.ApplicationData.Current.LocalSettings;
-                if (settings.Values["HttpWindowX"] is double x && settings.Values["HttpWindowY"] is double y)
+                try
                 {
-                    w.AppWindow.Move(new Windows.Graphics.PointInt32((int)x, (int)y));
+                    var w = new HttpInspectorWindow(ViewModel, process.ProcessId, process.ProcessName);
+                    w.Activate();
                 }
-                w.Closed += (_, _) =>
+                catch (Exception ex)
                 {
-                    var pos = w.AppWindow.Position;
-                    settings.Values["HttpWindowX"] = (double)pos.X;
-                    settings.Values["HttpWindowY"] = (double)pos.Y;
-                };
-                w.Activate();
+                    App.MainWindow?.ShowToast("HTTP Inspector", $"Opened page view ({ex.Message}).", "warning");
+                    App.MainWindow?.NavigateTo("HttpInspector");
+                }
             }
         }
     }
@@ -430,19 +631,21 @@ public sealed partial class ConnectionManagerPage : Page
     // ── HTTP Inspector (global) ───────────────────────────────────────────────
     private void OnHttpInspectorClicked(object sender, RoutedEventArgs e)
     {
-        var w = new HttpInspectorWindow(ViewModel);
-        var settings = Windows.Storage.ApplicationData.Current.LocalSettings;
-        if (settings.Values["HttpWindowX"] is double x && settings.Values["HttpWindowY"] is double y)
+        // Navigate reliably to the built-in HTTP Inspector page (zero dead-window risk)
+        if (App.MainWindow is MainWindow mw)
         {
-            w.AppWindow.Move(new Windows.Graphics.PointInt32((int)x, (int)y));
+            mw.NavigateTo("HttpInspector");
+            return;
         }
-        w.Closed += (_, _) =>
+        try
         {
-            var pos = w.AppWindow.Position;
-            settings.Values["HttpWindowX"] = (double)pos.X;
-            settings.Values["HttpWindowY"] = (double)pos.Y;
-        };
-        w.Activate();
+            var w = new HttpInspectorWindow(ViewModel);
+            w.Activate();
+        }
+        catch (Exception ex)
+        {
+            App.MainWindow?.ShowToast("HTTP Inspector", $"Failed to open: {ex.Message}", "error");
+        }
     }
 
     // ── Windows Network Tools ─────────────────────────────────────────────────
@@ -643,6 +846,36 @@ public sealed partial class ConnectionManagerPage : Page
                     current = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(current);
                 }
             }
+
+            // Populate dynamic per-app "Use Network Adapter" submenu inside the DataTemplate
+            var adapterSub = flyout.Items
+                .OfType<MenuFlyoutSubItem>()
+                .FirstOrDefault(s => s.Text == "Use Network Adapter");
+            if (adapterSub != null && _ctxProcess != null)
+            {
+                adapterSub.Items.Clear();
+                var targetProc = _ctxProcess;
+                string? saved = null;
+                ViewModel?.CurrentConfig?.PreferredAdapters?.TryGetValue(targetProc.ProcessName, out saved);
+                bool isAny = string.IsNullOrWhiteSpace(saved);
+
+                var anyItem = new ToggleMenuFlyoutItem { Text = "Default (Any Adapter)", IsChecked = isAny };
+                anyItem.Click += async (_, _) => await ApplyAppAdapterAsync(targetProc, null);
+                adapterSub.Items.Add(anyItem);
+                adapterSub.Items.Add(new MenuFlyoutSeparator());
+
+                foreach (var a in AdapterRoutingService.GetActiveAdapters())
+                {
+                    string alias = a.Name;
+                    var nicItem = new ToggleMenuFlyoutItem
+                    {
+                        Text = a.DisplayLabel,
+                        IsChecked = !isAny && string.Equals(saved, alias, StringComparison.OrdinalIgnoreCase)
+                    };
+                    nicItem.Click += async (_, _) => await ApplyAppAdapterAsync(targetProc, alias);
+                    adapterSub.Items.Add(nicItem);
+                }
+            }
         }
     }
 
@@ -691,6 +924,55 @@ public sealed partial class ConnectionManagerPage : Page
 
     private async void OnCtxQosLow(object sender, RoutedEventArgs e)
         => await SetProcessQosAsync(QosPolicyService.LowPriorityDscp);
+
+    private async void OnCtxQosRemove(object sender, RoutedEventArgs e)
+    {
+        if (_ctxProcess == null) return;
+        string name = QosPolicyService.BuildPolicyName(_ctxProcess.ProcessName);
+        var res = await QosPolicyService.RemovePolicyAsync(name);
+        App.MainWindow?.ShowToast("QoS Policy", res.Success ? $"Removed QoS policy for {_ctxProcess.ProcessName}." : res.Message, res.Success ? "info" : "warning");
+    }
+
+    private async void OnConnQosHigh(object sender, RoutedEventArgs e)
+        => await SetConnectionQosAsync(sender, QosPolicyService.HighPriorityDscp);
+
+    private async void OnConnQosStandard(object sender, RoutedEventArgs e)
+        => await SetConnectionQosAsync(sender, QosPolicyService.StandardPriorityDscp);
+
+    private async void OnConnQosLow(object sender, RoutedEventArgs e)
+        => await SetConnectionQosAsync(sender, QosPolicyService.LowPriorityDscp);
+
+    private async void OnConnQosRemove(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuFlyoutItem item || item.DataContext is not ProcessConnection conn) return;
+        string name = QosPolicyService.BuildPolicyName("conn", conn.RemoteAddress, conn.RemotePort, conn.Protocol);
+        var res = await QosPolicyService.RemovePolicyAsync(name);
+        App.MainWindow?.ShowToast("Connection QoS", res.Success ? $"Removed QoS policy for {conn.RemoteAddressPort}." : res.Message, res.Success ? "info" : "warning");
+    }
+
+    private async System.Threading.Tasks.Task SetConnectionQosAsync(object sender, int dscp)
+    {
+        if (sender is not MenuFlyoutItem item || item.DataContext is not ProcessConnection conn) return;
+        if (string.IsNullOrWhiteSpace(conn.RemoteAddress) || conn.RemoteAddress is "*" or "0.0.0.0" or "::")
+        {
+            App.MainWindow?.ShowToast("Connection QoS", "Cannot apply QoS to a listening/wildcard endpoint.", "warning");
+            return;
+        }
+        string name = QosPolicyService.BuildPolicyName("conn", conn.RemoteAddress, conn.RemotePort, conn.Protocol);
+        var res = await QosPolicyService.SetPriorityAsync(
+            processPath: "",
+            processName: "conn",
+            dscp: dscp,
+            destinationIp: conn.RemoteAddress,
+            destinationPort: conn.RemotePort,
+            protocol: conn.Protocol,
+            policyName: name,
+            persist: true);
+        App.MainWindow?.ShowToast(
+            res.Success ? "Connection QoS Saved" : "Connection QoS Failed",
+            res.Message,
+            res.Success ? "info" : "warning");
+    }
 
     private async System.Threading.Tasks.Task SetProcessQosAsync(int dscp)
     {

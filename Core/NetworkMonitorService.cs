@@ -212,20 +212,25 @@ public class NetworkMonitorService
                     if (string.Equals(info.ProcessName, "svchost", StringComparison.OrdinalIgnoreCase))
                     {
                         int snapPid = info.ProcessId;
+                        var capturedInfo = info;
                         System.Threading.Tasks.Task.Run(() =>
                         {
                             string label = GetSvchostLabel(snapPid);
-                            info.DisplayName = $"svchost [{label}]";
-                            info.ServiceDescription = label;
-                            // Mark as critical if hosting a critical service
+                            bool isCrit = false;
                             foreach (var critSvc in _criticalServiceNames)
                             {
                                 if (label.Contains(critSvc, StringComparison.OrdinalIgnoreCase))
                                 {
-                                    info.IsSystemCritical = true;
+                                    isCrit = true;
                                     break;
                                 }
                             }
+                            RunOnUi(() =>
+                            {
+                                capturedInfo.DisplayName = $"svchost [{label}]";
+                                capturedInfo.ServiceDescription = label;
+                                if (isCrit) capturedInfo.IsSystemCritical = true;
+                            });
                         });
                     }
 
@@ -243,7 +248,8 @@ public class NetworkMonitorService
                     info.CurrentConnections.Add(conn);
                 }
 
-                // Resolve best adapter: prefer real non-loopback NIC over Loopback Pseudo-Interface
+                // Resolve best adapter: prefer real non-loopback NIC over Loopback Pseudo-Interface.
+                // Never overwrite a routed proxy label (ends with "⇄") set by MainViewModel.
                 if (info.CurrentConnections.Count > 0 &&
                     (string.IsNullOrEmpty(info.AdapterName) ||
                      info.AdapterName.StartsWith("Loopback", StringComparison.OrdinalIgnoreCase)))
@@ -253,7 +259,11 @@ public class NetworkMonitorService
                     {
                         var capturedInfo = info;
                         var capturedName = adapterName;
-                        RunOnUi(() => capturedInfo.AdapterName = capturedName);
+                        RunOnUi(() =>
+                        {
+                            if (!capturedInfo.AdapterName.EndsWith("\u21C4", StringComparison.Ordinal))
+                                capturedInfo.AdapterName = capturedName;
+                        });
                     }
                 }
             }

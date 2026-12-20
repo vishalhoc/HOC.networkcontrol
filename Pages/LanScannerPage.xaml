@@ -88,12 +88,14 @@
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
-            <!-- Scan config row -->
+            <!-- Scan config row (supports single or ALL connected network adapters!) -->
             <Border Grid.Row="0" CornerRadius="10" Padding="14"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
-                <Grid ColumnSpacing="14">
+                <Grid ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="260"/>
+                        <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
@@ -101,15 +103,23 @@
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <TextBox x:Name="SubnetBox" Header="IP Range" PlaceholderText="192.168.1.0/24" Text="192.168.1.0/24"/>
-                    <NumberBox x:Name="TimeoutBox" Grid.Column="1" Header="Timeout (ms)"
+                    <ComboBox x:Name="AdapterBox" Header="Network Adapter" HorizontalAlignment="Stretch"
+                              SelectionChanged="OnAdapterChanged"
+                              ToolTipService.ToolTip="Scan all connected adapters simultaneously or choose a specific adapter"/>
+                    <Button Grid.Column="1" VerticalAlignment="Bottom" Padding="8,6" Click="OnRefreshAdapters"
+                            ToolTipService.ToolTip="Refresh connected network adapters">
+                        <FontIcon Glyph="&#xE72C;" FontSize="13"/>
+                    </Button>
+                    <TextBox x:Name="SubnetBox" Grid.Column="2" Header="IP Range(s) — comma-separated CIDRs"
+                             PlaceholderText="192.168.1.0/24" Text="192.168.1.0/24"/>
+                    <NumberBox x:Name="TimeoutBox" Grid.Column="3" Header="Timeout (ms)"
                                Value="500" Minimum="100" Maximum="5000" SpinButtonPlacementMode="Inline"
-                               Width="160"/>
-                    <ToggleSwitch x:Name="ResolveNames"   Grid.Column="2" Header="Hostname"  IsOn="True"  VerticalAlignment="Bottom"/>
-                    <ToggleSwitch x:Name="ScanPorts"      Grid.Column="3" Header="Port probe" IsOn="False" VerticalAlignment="Bottom"/>
-                    <ToggleSwitch x:Name="DiscoverServices" Grid.Column="4" Header="UPnP/SSDP" IsOn="True" VerticalAlignment="Bottom"
+                               Width="145"/>
+                    <ToggleSwitch x:Name="ResolveNames"     Grid.Column="4" Header="Hostname"   IsOn="True"  VerticalAlignment="Bottom"/>
+                    <ToggleSwitch x:Name="ScanPorts"        Grid.Column="5" Header="Port probe" IsOn="False" VerticalAlignment="Bottom"/>
+                    <ToggleSwitch x:Name="DiscoverServices" Grid.Column="6" Header="UPnP/SSDP"  IsOn="True"  VerticalAlignment="Bottom"
                                   ToolTipService.ToolTip="Discover device names/models from smart TVs, cameras, routers"/>
-                    <ToggleSwitch x:Name="FingerprintOS"  Grid.Column="5" Header="OS Guess"  IsOn="True"  VerticalAlignment="Bottom"
+                    <ToggleSwitch x:Name="FingerprintOS"    Grid.Column="7" Header="OS Guess"   IsOn="True"  VerticalAlignment="Bottom"
                                   ToolTipService.ToolTip="Guess device OS via TTL value in ping response"/>
                 </Grid>
             </Border>
@@ -254,21 +264,23 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="110"/>
                                 <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="110"/>
+                                <ColumnDefinition Width="110"/>
+                                <ColumnDefinition Width="150"/>
+                                <ColumnDefinition Width="64"/>
+                                <ColumnDefinition Width="90"/>
+                                <ColumnDefinition Width="100"/>
                                 <ColumnDefinition Width="115"/>
-                                <ColumnDefinition Width="155"/>
-                                <ColumnDefinition Width="68"/>
-                                <ColumnDefinition Width="95"/>
-                                <ColumnDefinition Width="105"/>
-                                <ColumnDefinition Width="120"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="IP Address"   FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
                             <TextBlock Grid.Column="1" Text="Hostname"    FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
-                            <TextBlock Grid.Column="2" Text="OS / Type"   FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
-                            <TextBlock Grid.Column="3" Text="MAC / Vendor" FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
-                            <TextBlock Grid.Column="4" Text="Ping"        FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
-                            <TextBlock Grid.Column="5" Text="Open Ports"  FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
-                            <TextBlock Grid.Column="6" Text="This PC"     FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
-                            <TextBlock Grid.Column="7" Text="Internet"    FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
+                            <TextBlock Grid.Column="2" Text="Adapter"     FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
+                            <TextBlock Grid.Column="3" Text="OS / Type"   FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
+                            <TextBlock Grid.Column="4" Text="MAC / Vendor" FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
+                            <TextBlock Grid.Column="5" Text="Ping"        FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
+                            <TextBlock Grid.Column="6" Text="Open Ports"  FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
+                            <TextBlock Grid.Column="7" Text="This PC"     FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
+                            <TextBlock Grid.Column="8" Text="Internet"    FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
                         </Grid>
                     </Border>
 
@@ -323,12 +335,13 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="110"/>
                                         <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="110"/>
+                                        <ColumnDefinition Width="110"/>
+                                        <ColumnDefinition Width="150"/>
+                                        <ColumnDefinition Width="64"/>
+                                        <ColumnDefinition Width="90"/>
+                                        <ColumnDefinition Width="100"/>
                                         <ColumnDefinition Width="115"/>
-                                        <ColumnDefinition Width="155"/>
-                                        <ColumnDefinition Width="68"/>
-                                        <ColumnDefinition Width="95"/>
-                                        <ColumnDefinition Width="105"/>
-                                        <ColumnDefinition Width="120"/>
                                     </Grid.ColumnDefinitions>
 
                                     <!-- IP -->
@@ -343,8 +356,17 @@
                                                TextTrimming="CharacterEllipsis"
                                                ToolTipService.ToolTip="{Binding Hostname}"/>
 
+                                    <!-- Adapter -->
+                                    <Border Grid.Column="2" Background="#1F60A5FA" CornerRadius="4"
+                                            Padding="6,2" VerticalAlignment="Center" HorizontalAlignment="Left"
+                                            MaxWidth="106" ToolTipService.ToolTip="{Binding AdapterName}">
+                                        <TextBlock Text="{Binding AdapterName}" FontSize="10"
+                                                   Foreground="#93C5FD" FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </Border>
+
                                     <!-- OS / Type -->
-                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                         <TextBlock Text="{Binding OsIcon}" FontSize="13" VerticalAlignment="Center"/>
                                         <TextBlock Text="{Binding OsGuess}" FontSize="11" VerticalAlignment="Center"
                                                    TextTrimming="CharacterEllipsis"
@@ -352,7 +374,7 @@
                                     </StackPanel>
 
                                     <!-- MAC / Vendor -->
-                                    <StackPanel Grid.Column="3" VerticalAlignment="Center" Spacing="1">
+                                    <StackPanel Grid.Column="4" VerticalAlignment="Center" Spacing="1">
                                         <TextBlock Text="{Binding Mac}"
                                                    FontFamily="Consolas" FontSize="11" Foreground="Gray"/>
                                         <TextBlock Text="{Binding Vendor}" FontSize="10" Foreground="DimGray"
@@ -360,18 +382,18 @@
                                     </StackPanel>
 
                                     <!-- Ping -->
-                                    <TextBlock Grid.Column="4" Text="{Binding PingMs}"
+                                    <TextBlock Grid.Column="5" Text="{Binding PingMs}"
                                                FontSize="12" VerticalAlignment="Center"
                                                Foreground="{Binding PingBrush}"/>
 
                                     <!-- Open Ports -->
-                                    <TextBlock Grid.Column="5" Text="{Binding OpenPorts}"
+                                    <TextBlock Grid.Column="6" Text="{Binding OpenPorts}"
                                                FontSize="11" Foreground="Gray" VerticalAlignment="Center"
                                                TextTrimming="CharacterEllipsis"
                                                ToolTipService.ToolTip="{Binding OpenPorts}"/>
 
                                     <!-- This PC (firewall block) -->
-                                    <Button Grid.Column="6" Padding="6,3" Click="OnDeviceAccessToggle"
+                                    <Button Grid.Column="7" Padding="6,3" Click="OnDeviceAccessToggle"
                                             Tag="{Binding}"
                                             ToolTipService.ToolTip="Block/allow traffic between this PC and the device (Windows Firewall)">
                                         <StackPanel Orientation="Horizontal" Spacing="4">
@@ -381,7 +403,7 @@
                                     </Button>
 
                                     <!-- Internet (ARP spoof) -->
-                                    <Button Grid.Column="7" Padding="6,3" Click="OnInternetToggle"
+                                    <Button Grid.Column="8" Padding="6,3" Click="OnInternetToggle"
                                             Tag="{Binding}"
                                             ToolTipService.ToolTip="Cut/restore internet access via ARP spoofing (affects whole network, not just this PC)">
                                         <StackPanel Orientation="Horizontal" Spacing="4">

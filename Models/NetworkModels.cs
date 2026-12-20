@@ -8,9 +8,80 @@ public partial class ProcessConnection : ObservableObject
     [ObservableProperty] public partial string Protocol      { get; set; } = string.Empty;
     [ObservableProperty] public partial string LocalAddress  { get; set; } = string.Empty;
     [ObservableProperty] public partial int    LocalPort     { get; set; }
-    [ObservableProperty] public partial string RemoteAddress { get; set; } = string.Empty;
+
+    private string _remoteAddress = string.Empty;
+    public string RemoteAddress
+    {
+        get => _remoteAddress;
+        set
+        {
+            if (SetProperty(ref _remoteAddress, value))
+            {
+                RecomputeScopeCache();
+                OnPropertyChanged(nameof(RemoteAddressPort));
+                OnPropertyChanged(nameof(RemoteDisplayText));
+                OnPropertyChanged(nameof(IsInbound));
+                OnPropertyChanged(nameof(DirectionText));
+                OnPropertyChanged(nameof(IsLocalConnection));
+                OnPropertyChanged(nameof(IsInternetConnection));
+                OnPropertyChanged(nameof(ScopeLabel));
+                OnPropertyChanged(nameof(ScopeBrush));
+            }
+        }
+    }
+
     [ObservableProperty] public partial int    RemotePort    { get; set; }
-    [ObservableProperty] public partial string State         { get; set; } = string.Empty;
+
+    private string _state = string.Empty;
+    public string State
+    {
+        get => _state;
+        set
+        {
+            if (SetProperty(ref _state, value))
+            {
+                RecomputeScopeCache();
+                OnPropertyChanged(nameof(NormalizedState));
+                OnPropertyChanged(nameof(IsInbound));
+                OnPropertyChanged(nameof(DirectionText));
+                OnPropertyChanged(nameof(IsInternetConnection));
+                OnPropertyChanged(nameof(ScopeLabel));
+                OnPropertyChanged(nameof(ScopeBrush));
+            }
+        }
+    }
+
+    private bool _isLocalCached;
+    private bool _isInternetCached;
+    private string _lastActiveRendered = string.Empty;
+
+    private void RecomputeScopeCache()
+    {
+        string ra = _remoteAddress;
+        if (string.IsNullOrWhiteSpace(ra) || ra == "0.0.0.0" || ra == "::" || ra == "*")
+        {
+            _isLocalCached = false;
+            _isInternetCached = false;
+            return;
+        }
+        bool isLocal = false;
+        if (System.Net.IPAddress.TryParse(ra, out var ip))
+        {
+            byte[] b = ip.GetAddressBytes();
+            if (b.Length == 4)
+            {
+                isLocal = b[0] == 127 || b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
+                       || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254);
+            }
+            else if (b.Length == 16)
+            {
+                isLocal = ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast
+                       || (b[0] & 0xFE) == 0xFC || ip.Equals(System.Net.IPAddress.IPv6Loopback);
+            }
+        }
+        _isLocalCached = isLocal;
+        _isInternetCached = !isLocal && _state != "LISTEN" && _state != "LISTENING";
+    }
     [ObservableProperty] public partial bool   IsBlocked     { get; set; }
     [ObservableProperty] public partial int             ProcessId      { get; set; }
     [ObservableProperty] public partial System.DateTime LastActiveTime { get; set; } = System.DateTime.Now;
@@ -34,7 +105,32 @@ public partial class ProcessConnection : ObservableObject
     /// Set by OnConnectionsUpdated when a connection is no longer seen in the netstat snapshot.
     /// Used by OnSpeedUpdated to enforce a grace-period before RemoveAt().
     /// </summary>
-    public System.DateTime DisconnectedAt { get; set; } = System.DateTime.MinValue;
+    private System.DateTime _disconnectedAt = System.DateTime.MinValue;
+    public System.DateTime DisconnectedAt
+    {
+        get => _disconnectedAt;
+        set
+        {
+            bool wasDisc = _disconnectedAt != System.DateTime.MinValue;
+            _disconnectedAt = value;
+            bool isDisc = value != System.DateTime.MinValue;
+            if (wasDisc != isDisc)
+            {
+                OnPropertyChanged(nameof(IsDisconnected));
+                OnPropertyChanged(nameof(RowOpacity));
+                RefreshLastActive();
+            }
+        }
+    }
+
+    public bool IsDisconnected => _disconnectedAt != System.DateTime.MinValue;
+
+    /// <summary>
+    /// Open ESTABLISHED/LISTEN/OBSERVED connections always stay at 1.0 opacity
+    /// so they never flash bright/dim during quiet periods. Only genuinely CLOSED
+    /// grace-period rows fade softly to 0.52.
+    /// </summary>
+    public double RowOpacity => IsDisconnected ? 0.52 : 1.0;
 
 
     // Direction-aware blocking
@@ -43,6 +139,50 @@ public partial class ProcessConnection : ObservableObject
 
     // Geo-IP country label (#18) — e.g. "🇺🇸 US"
     [ObservableProperty] public partial string GeoCountry    { get; set; } = string.Empty;
+
+    /// <summary>Human-readable service name for well-known remote ports (e.g. 443 → HTTPS).</summary>
+    public string RemoteServiceLabel => RemotePort switch
+    {
+        20 or 21   => "FTP",
+        22         => "SSH",
+        23         => "Telnet",
+        25 or 465 or 587 => "SMTP",
+        53         => "DNS",
+        67 or 68   => "DHCP",
+        80 or 8080 => "HTTP",
+        110 or 995 => "POP3",
+        123        => "NTP",
+        135        => "RPC",
+        137 or 138 or 139 => "NetBIOS",
+        143 or 993 => "IMAP",
+        443 or 8443 => "HTTPS",
+        445        => "SMB",
+        1433       => "SQL",
+        1900       => "SSDP",
+        3306       => "MySQL",
+        3389       => "RDP",
+        5353       => "mDNS",
+        5432       => "Postgres",
+        6379       => "Redis",
+        27017      => "MongoDB",
+        _          => ""
+    };
+
+    /// <summary>Rich remote label combining address:port with service tag when known.</summary>
+    public string RemoteDisplayText => string.IsNullOrEmpty(RemoteServiceLabel)
+        ? RemoteAddressPort
+        : $"{RemoteAddressPort}  ({RemoteServiceLabel})";
+
+    /// <summary>Triggers UI refresh of relative timestamp ONLY when the displayed text actually changes.</summary>
+    public void RefreshLastActive()
+    {
+        string current = LastActiveText;
+        if (current != _lastActiveRendered)
+        {
+            _lastActiveRendered = current;
+            OnPropertyChanged(nameof(LastActiveText));
+        }
+    }
 
     // Is this a listening / inbound connection (no remote address)
     public bool IsInbound => string.IsNullOrWhiteSpace(RemoteAddress)
@@ -65,7 +205,7 @@ public partial class ProcessConnection : ObservableObject
             if (SetProperty(ref _uploadSpeed, v))
             {
                 OnPropertyChanged(nameof(CombinedSpeed));
-                OnPropertyChanged(nameof(LastActiveText));
+                RefreshLastActive();
             }
         }
     }
@@ -80,7 +220,7 @@ public partial class ProcessConnection : ObservableObject
             if (SetProperty(ref _downloadSpeed, v))
             {
                 OnPropertyChanged(nameof(CombinedSpeed));
-                OnPropertyChanged(nameof(LastActiveText));
+                RefreshLastActive();
             }
         }
     }
@@ -154,46 +294,11 @@ public partial class ProcessConnection : ObservableObject
         }
     }
 
-    // ── Connection scope: Local vs Internet ──────────────────────────────────
-    /// <summary>
-    /// Returns true when the remote address is a private/link-local/loopback range,
-    /// meaning the connection stays within the local network (LAN/VPN/loopback).
-    /// Returns false for listening sockets with no remote address.
-    /// </summary>
-    public bool IsLocalConnection
-    {
-        get
-        {
-            if (string.IsNullOrWhiteSpace(RemoteAddress) ||
-                RemoteAddress == "0.0.0.0" || RemoteAddress == "::" || RemoteAddress == "*")
-                return false;   // listening — neither local nor internet
-
-            if (!System.Net.IPAddress.TryParse(RemoteAddress, out var ip)) return false;
-
-            byte[] b = ip.GetAddressBytes();
-            if (b.Length == 4)
-            {
-                if (b[0] == 127) return true;                                   // 127.x.x.x loopback
-                if (b[0] == 10)  return true;                                   // 10.x.x.x
-                if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;      // 172.16-31.x.x
-                if (b[0] == 192 && b[1] == 168) return true;                    // 192.168.x.x
-                if (b[0] == 169 && b[1] == 254) return true;                    // 169.254.x.x link-local
-            }
-            if (b.Length == 16)
-            {
-                if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast) return true;
-                if ((b[0] & 0xFE) == 0xFC) return true;                         // ULA fc00::/7
-                if (ip.Equals(System.Net.IPAddress.IPv6Loopback)) return true;
-            }
-            return false;
-        }
-    }
+    // Cached scope flags (computed only when RemoteAddress/State changes — ZERO TryParse/byte[] allocs per tick!)
+    public bool IsLocalConnection => _isLocalCached;
 
     /// <summary>True when the connection has a routable remote address (not local, not listening).</summary>
-    public bool IsInternetConnection
-        => !IsInbound && !IsLocalConnection
-           && !string.IsNullOrWhiteSpace(RemoteAddress)
-           && RemoteAddress != "0.0.0.0" && RemoteAddress != "::" && RemoteAddress != "*";
+    public bool IsInternetConnection => _isInternetCached;
 
     /// <summary>Short label shown as a scope badge: "LOCAL", "INTERNET", or "" for listeners.</summary>
     public string ScopeLabel
@@ -201,13 +306,19 @@ public partial class ProcessConnection : ObservableObject
          : IsInternetConnection ? "INTERNET"
          : "";
 
+    // Cached static brushes to avoid allocating new SolidColorBrush on every UI bind
+    private static readonly Microsoft.UI.Xaml.Media.SolidColorBrush _localScopeBrush =
+        new(Windows.UI.Color.FromArgb(220, 0, 120, 212));
+    private static readonly Microsoft.UI.Xaml.Media.SolidColorBrush _internetScopeBrush =
+        new(Windows.UI.Color.FromArgb(220, 16, 124, 16));
+    private static readonly Microsoft.UI.Xaml.Media.SolidColorBrush _transparentScopeBrush =
+        new(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+
     /// <summary>Badge background colour: blue=local, green=internet, transparent=listening.</summary>
     public Microsoft.UI.Xaml.Media.SolidColorBrush ScopeBrush
-        => IsLocalConnection
-            ? new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(220,   0, 120, 212))
-            : IsInternetConnection
-                ? new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(220,  16, 124,  16))
-                : new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(  0,   0,   0,   0));
+        => IsLocalConnection    ? _localScopeBrush
+         : IsInternetConnection ? _internetScopeBrush
+         : _transparentScopeBrush;
 }
 
 public partial class ProcessNetworkInfo : ObservableObject
@@ -417,16 +528,70 @@ public partial class ProcessNetworkInfo : ObservableObject
     // Background-thread-safe snapshot
     public System.Collections.Generic.List<ProcessConnection> CurrentConnections { get; set; } = new();
 
-    public int ConnectionCount => Connections.Count;
-    public int BlockedConnectionCount => System.Linq.Enumerable.Count(Connections, c => c.IsBlocked);
-    public string ConnectionStatsText => $"{ConnectionCount} sockets ({BlockedConnectionCount} blocked)";
+    // Per-app connection table freeze (manual Pause button OR auto-freeze while mouse hovers)
+    private bool _isConnectionsPaused;
+    public bool IsConnectionsPaused
+    {
+        get => _isConnectionsPaused;
+        set
+        {
+            if (SetProperty(ref _isConnectionsPaused, value))
+            {
+                OnPropertyChanged(nameof(PauseGlyph));
+                OnPropertyChanged(nameof(PauseLabel));
+            }
+        }
+    }
+    public bool IsConnectionsHovered { get; set; }
+    public string PauseGlyph => IsConnectionsPaused ? "\uE768" : "\uE769";
+    public string PauseLabel => IsConnectionsPaused ? "Resume" : "Freeze";
 
-    /// <summary>Refreshes all connection-derived computed properties.</summary>
+    // Cached single-pass connection stats (eliminates 6x LINQ scans & PropertyChanged storms per tick)
+    private int _statTotal = -1, _statBlocked = -1, _statInternet = -1, _statLocal = -1, _statListen = -1, _statClosed = -1;
+
+    public int ConnectionCount         => _statTotal    >= 0 ? _statTotal    : Connections.Count;
+    public int BlockedConnectionCount  => _statBlocked  >= 0 ? _statBlocked  : 0;
+    public int InternetConnectionCount => _statInternet >= 0 ? _statInternet : 0;
+    public int LocalConnectionCount    => _statLocal    >= 0 ? _statLocal    : 0;
+    public int ListenConnectionCount   => _statListen   >= 0 ? _statListen   : 0;
+    public int ClosedConnectionCount   => _statClosed   >= 0 ? _statClosed   : 0;
+    public string ConnectionStatsText  => $"{ConnectionCount} sockets ({BlockedConnectionCount} blocked)";
+    public string PidBadgeText         => ProcessId > 0 ? $"PID {ProcessId}" : "Offline";
+    public string InternetCountText    => $"Internet: {InternetConnectionCount}";
+    public string LocalCountText       => $"Local: {LocalConnectionCount}";
+    public string ListenCountText      => $"Listen: {ListenConnectionCount}";
+    public string BlockedConnText      => BlockedConnectionCount > 0 ? $"Blocked: {BlockedConnectionCount}" : "";
+    public string ClosedConnText       => ClosedConnectionCount  > 0 ? $"Closing: {ClosedConnectionCount}"  : "";
+
+    /// <summary>Computes all counts in ONE pass and notifies ONLY changed properties.</summary>
     public void RefreshConnectionStats()
     {
-        OnPropertyChanged(nameof(ConnectionCount));
-        OnPropertyChanged(nameof(BlockedConnectionCount));
-        OnPropertyChanged(nameof(ConnectionStatsText));
+        int total = Connections.Count, blocked = 0, internet = 0, local = 0, listen = 0, closed = 0;
+        var min = System.DateTime.MinValue;
+        for (int i = 0; i < total; i++)
+        {
+            var c = Connections[i];
+            if (c.IsBlocked) blocked++;
+            if (c.DisconnectedAt != min)
+            {
+                closed++;
+            }
+            else
+            {
+                if (c.IsInternetConnection) internet++;
+                else if (c.IsLocalConnection) local++;
+                if (c.IsInbound) listen++;
+            }
+        }
+
+        bool anyTotalChanged = total != _statTotal || blocked != _statBlocked;
+        if (total    != _statTotal)    { _statTotal    = total;    OnPropertyChanged(nameof(ConnectionCount)); }
+        if (blocked  != _statBlocked)  { _statBlocked  = blocked;  OnPropertyChanged(nameof(BlockedConnectionCount)); OnPropertyChanged(nameof(BlockedConnText)); }
+        if (anyTotalChanged)           { OnPropertyChanged(nameof(ConnectionStatsText)); }
+        if (internet != _statInternet) { _statInternet = internet; OnPropertyChanged(nameof(InternetConnectionCount)); OnPropertyChanged(nameof(InternetCountText)); }
+        if (local    != _statLocal)    { _statLocal    = local;    OnPropertyChanged(nameof(LocalConnectionCount)); OnPropertyChanged(nameof(LocalCountText)); }
+        if (listen   != _statListen)   { _statListen   = listen;   OnPropertyChanged(nameof(ListenConnectionCount)); OnPropertyChanged(nameof(ListenCountText)); }
+        if (closed   != _statClosed)   { _statClosed   = closed;   OnPropertyChanged(nameof(ClosedConnectionCount)); OnPropertyChanged(nameof(ClosedConnText)); }
     }
 
 

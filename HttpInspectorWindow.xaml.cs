@@ -151,9 +151,25 @@ public sealed partial class HttpInspectorWindow : Window
     // ── Proxy toolbar actions ─────────────────────────────────────────────────
     private void OnEnableSystemProxy(object s, RoutedEventArgs e)
     {
-        HttpProxyService.SetSystemProxyDirect(true);
+        // Always ensure the capture proxy is RUNNING before pointing Windows at it!
+        if (!_proxy.IsRunning)
+        {
+            try { _proxy.Start(setSystemProxy: true); }
+            catch (Exception ex)
+            {
+                HttpProxyService.ForceRestoreSystemProxy();
+                StatusBar.Text = $"\u2717  Failed to start proxy: {ex.Message}";
+                return;
+            }
+        }
+        else
+        {
+            HttpProxyService.SetSystemProxyDirect(true);
+        }
         RefreshProxyStatus();
-        StatusBar.Text = $"\u2713  System proxy set to 127.0.0.1:{HttpProxyService.ProxyPort}";
+        StatusBar.Text = _proxy.IsDecryptingSsl
+            ? $"\u2713  System proxy set to 127.0.0.1:{HttpProxyService.ProxyPort} (HTTPS decrypt ON)"
+            : $"\u2713  System proxy set to 127.0.0.1:{HttpProxyService.ProxyPort} (safe HTTPS pass-through — install cert to decrypt)";
     }
 
     private void OnDisableSystemProxy(object s, RoutedEventArgs e)
@@ -165,11 +181,12 @@ public sealed partial class HttpInspectorWindow : Window
 
     private void OnFixConnectivity(object s, RoutedEventArgs e)
     {
-        // Stop proxy (if running) and force-clear the registry
-        if (_proxy.IsRunning) _proxy.Stop();
+        // Stop proxy, force-clear HKCU registry proxy, AND reset WinHTTP proxy
+        _proxy.Stop();
         HttpProxyService.ForceRestoreSystemProxy();
+        _ = System.Threading.Tasks.Task.Run(NetworkOptimizeService.ResetWinHttpProxy);
         RefreshProxyStatus();
-        StatusBar.Text = "\u2713  Proxy cleared from registry. Internet should be restored.";
+        StatusBar.Text = "\u2713  Proxy cleared from registry & WinHTTP. Internet should be restored.";
     }
 
     private void OnInstallCert(object s, RoutedEventArgs e)
@@ -386,6 +403,13 @@ public sealed partial class HttpInspectorWindow : Window
         _proxy.Requests.CollectionChanged -= OnRequestsCollectionChanged;
         _all.Clear();
         _visible.Clear();
-        // Do NOT stop the proxy here — proxy lifecycle is controlled by main window
+        // Safety guarantee: stop capture proxy & restore Windows system proxy on close
+        // so closing HTTP Inspector can NEVER leave all apps stuck offline!
+        try
+        {
+            if (_proxy.IsRunning) _proxy.Stop();
+            HttpProxyService.ForceRestoreSystemProxy();
+        }
+        catch { }
     }
 }

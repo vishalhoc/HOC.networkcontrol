@@ -499,12 +499,25 @@ public partial class MainViewModel : ObservableObject, IDisposable
                             anyStructuralChange = true;
                         }
 
+                        // If app is routed through our bound per-adapter proxy, display that REAL adapter (e.g. "WiFi ⇄") instead of "Loopback"
+                        if (CurrentConfig.PreferredAdapters.TryGetValue(existingProc.ProcessName, out string? prefNic)
+                            && !string.IsNullOrWhiteSpace(prefNic)
+                            && AdapterProxyService.IsProxyRunningForAdapter(prefNic))
+                        {
+                            string routedLabel = $"{prefNic} \u21C4";
+                            if (existingProc.AdapterName != routedLabel)
+                                existingProc.AdapterName = routedLabel;
+                        }
+
                         // FLICKER FIX: skip connection merging for blocked/phantom processes.
                         // Blocked processes have no live TCP connections (firewalled) so
                         // currentConns is empty every tick. Merging would RemoveAt() every
                         // existing connection, firing CollectionChanged repeatedly → shimmer.
                         // Their connections are already correct from when they were active.
-                        if (!existingProc.IsBlocked && !existingProc.IsPhantom)
+                        // Skip mutating/reordering while user has frozen or is hovering this app's list
+                        bool freezeOrder = existingProc.IsConnectionsPaused || existingProc.IsConnectionsHovered;
+
+                        if (!existingProc.IsBlocked && !existingProc.IsPhantom && !freezeOrder)
                         {
                             // ── HYSTERESIS STATE MACHINE ─────────────────────────────────
                             // Build a set of all connection fingerprints seen in THIS tick.
@@ -521,10 +534,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
                                 _connMissCount.Remove(stabKey);
 
                                 var existing = existingProc.Connections.FirstOrDefault(
-                                    o => o.Protocol    == c.Protocol   &&
-                                         o.LocalPort   == c.LocalPort  &&
-                                         o.RemotePort  == c.RemotePort &&
-                                         o.LocalAddress == c.LocalAddress);
+                                    o => o.Protocol      == c.Protocol      &&
+                                         o.LocalPort     == c.LocalPort     &&
+                                         o.RemotePort    == c.RemotePort    &&
+                                         o.LocalAddress  == c.LocalAddress  &&
+                                         o.RemoteAddress == c.RemoteAddress);
 
                                 if (existing != null)
                                 {
@@ -538,11 +552,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
                                 }
                                 else
                                 {
-                                    // Truly new connection — insert at position 0 (top)
-                                    // so it appears immediately without a bottom→top jump.
+                                    // Append new connections stably instead of Insert(0) so existing
+                                    // rows don't constantly jump down while reading or clicking controls.
                                     c.DisconnectedAt = DateTime.MinValue;
                                     c.IsActive       = true;
-                                    existingProc.Connections.Insert(0, c);
+                                    existingProc.Connections.Add(c);
                                     EnrichGeoIp(c);
                                 }
                             }
@@ -608,6 +622,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         string name = newProc.ProcessName;
                         newProc.IsPinned             = CurrentConfig.PinnedApps.Contains(name);
                         newProc.IsHttpCaptureEnabled = CurrentConfig.HttpCaptureApps.Contains(name);
+
+                        if (CurrentConfig.PreferredAdapters.TryGetValue(name, out string? newPrefNic)
+                            && !string.IsNullOrWhiteSpace(newPrefNic)
+                            && AdapterProxyService.IsProxyRunningForAdapter(newPrefNic))
+                        {
+                            newProc.AdapterName = $"{newPrefNic} \u21C4";
+                        }
 
                         bool isBlocked = CurrentConfig.BlockedApps.Contains(name);
                         newProc.IsBlocked    = isBlocked;
@@ -1201,11 +1222,34 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (process == null) return;
         if (process.IsHttpCaptureEnabled)
         {
-            try { ProxyService.Start(CurrentConfig.EnableSystemProxy); } catch { }
             if (!CurrentConfig.HttpCaptureApps.Contains(process.ProcessName))
                 CurrentConfig.HttpCaptureApps.Add(process.ProcessName);
+            ProxyService.SyncCaptureTargets(Processes);
+            try
+            {
+                // Start in safe pass-through mode when root cert isn't trusted;
+                // never break HTTPS internet across the system!
+                ProxyService.Start(CurrentConfig.EnableSystemProxy);
+            }
+            catch (Exception ex)
+            {
+                process.IsHttpCaptureEnabled = false;
+                CurrentConfig.HttpCaptureApps.Remove(process.ProcessName);
+                ProxyService.SyncCaptureTargets(Processes);
+                App.MainWindow?.ShowToast("HTTP Inspector", $"Could not start capture proxy: {ex.Message}", "error");
+            }
         }
-        else CurrentConfig.HttpCaptureApps.Remove(process.ProcessName);
+        else
+        {
+            CurrentConfig.HttpCaptureApps.Remove(process.ProcessName);
+            ProxyService.SyncCaptureTargets(Processes);
+
+            // Auto-stop proxy & restore Windows system proxy when NO apps remain enabled!
+            if (CurrentConfig.HttpCaptureApps.Count == 0 && ProxyService.IsRunning)
+            {
+                ProxyService.Stop();
+            }
+        }
         SaveConfig();
     }
 
@@ -1345,33 +1389,65 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 }
 
 
-                // Register ETW-observed connections
-                foreach (var kvp in connSpeedData)
+                bool freezeConnList = process.IsConnectionsPaused || process.IsConnectionsHovered;
+
+                // Register ETW-observed connections (handles IPv4/IPv6, capped, skipped while frozen/hovered)
+                if (!freezeConnList && process.Connections.Count < 120)
                 {
-                    string[] parts = kvp.Key.Split('|');
-                    if (parts.Length != 4) continue;
-                    if (!int.TryParse(parts[0], out int pid) || pid != process.ProcessId) continue;
-
-                    string protocol = parts[1];
-                    string[] local  = parts[2].Split(':');
-                    string[] remote = parts[3].Split(':');
-                    if (local.Length != 2 || remote.Length != 2) continue;
-                    if (!int.TryParse(local[1],  out int localPort))  continue;
-                    if (!int.TryParse(remote[1], out int remotePort)) continue;
-
-                    var ec = process.Connections.FirstOrDefault(c =>
-                        c.Protocol == protocol && c.LocalAddress == local[0] && c.LocalPort == localPort &&
-                        c.RemoteAddress == remote[0] && c.RemotePort == remotePort);
-
-                    if (ec == null)
+                    foreach (var kvp in connSpeedData)
                     {
-                        process.Connections.Add(new ProcessConnection
+                        if (process.Connections.Count >= 120) break;
+                        string[] parts = kvp.Key.Split('|');
+                        if (parts.Length != 4) continue;
+                        if (!int.TryParse(parts[0], out int pid) || pid != process.ProcessId) continue;
+
+                        string protocol = parts[1];
+                        int lColon = parts[2].LastIndexOf(':');
+                        int rColon = parts[3].LastIndexOf(':');
+                        if (lColon <= 0 || rColon <= 0) continue;
+
+                        string localAddr  = parts[2][..lColon];
+                        string remoteAddr = parts[3][..rColon];
+                        if (!int.TryParse(parts[2][(lColon + 1)..], out int localPort))  continue;
+                        if (!int.TryParse(parts[3][(rColon + 1)..], out int remotePort)) continue;
+
+                        var ec = process.Connections.FirstOrDefault(c =>
+                            c.Protocol == protocol && c.LocalAddress == localAddr && c.LocalPort == localPort &&
+                            c.RemoteAddress == remoteAddr && c.RemotePort == remotePort);
+
+                        if (ec == null)
                         {
-                            ProcessId = pid, Protocol = protocol,
-                            LocalAddress = local[0], LocalPort = localPort,
-                            RemoteAddress = remote[0], RemotePort = remotePort,
-                            State = "Observed", IsActive = true, LastActiveTime = DateTime.Now
-                        });
+                            var newConn = new ProcessConnection
+                            {
+                                ProcessId      = pid,
+                                Protocol       = protocol,
+                                LocalAddress   = localAddr,
+                                LocalPort      = localPort,
+                                RemoteAddress  = remoteAddr,
+                                RemotePort     = remotePort,
+                                State          = "Observed",
+                                IsActive       = true,
+                                DisconnectedAt = DateTime.MinValue,
+                                LastActiveTime = DateTime.Now
+                            };
+
+                            if (CurrentConfig.BlockedConnections.Count > 0)
+                            {
+                                var rec = CurrentConfig.BlockedConnections.FirstOrDefault(r =>
+                                    string.Equals(r.ProcessName, process.ProcessName, StringComparison.OrdinalIgnoreCase) &&
+                                    string.Equals(r.RemoteAddress, remoteAddr, StringComparison.OrdinalIgnoreCase) &&
+                                    r.RemotePort == remotePort);
+                                if (rec != null)
+                                {
+                                    newConn.IsBlocked     = true;
+                                    newConn.BlockInbound  = rec.BlockInbound;
+                                    newConn.BlockOutbound = rec.BlockOutbound;
+                                }
+                            }
+
+                            process.Connections.Add(newConn);
+                            if (newConn.IsInternetConnection) EnrichGeoIp(newConn);
+                        }
                     }
                 }
 
@@ -1407,7 +1483,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     }
 
                     double ageSeconds = (DateTime.Now - conn.LastActiveTime).TotalSeconds;
-                    if (!conn.IsPinned)
+                    if (!conn.IsPinned && !freezeConnList)
                     {
                         bool isExplicitlyDisconnected = conn.DisconnectedAt != DateTime.MinValue;
 
@@ -1433,27 +1509,59 @@ public partial class MainViewModel : ObservableObject, IDisposable
                             if (conn.State == "Observed") conn.State = "Inactive";
                         }
                     }
+                    // Only refresh countdown text on closing rows or every 4th tick (avoids UI event storms)
+                    if (conn.DisconnectedAt != DateTime.MinValue || _speedSortTickCount % 4 == 0)
+                        conn.RefreshLastActive();
                 }
 
-                // ── Sort: pinned → active+speed → data used → last active → disconnected last ──
-                // Throttle: only re-sort when count changed OR every 4th speed tick (~6 s)
+                // ── Calm, stable sorting ──
+                // Never reorder while paused or hovered. Otherwise sort at most every ~20 s
+                // using 5 KB/s speed buckets so tiny keep-alive/DNS bursts never shuffle rows.
                 bool countChanged = process.Connections.Count != prevCount;
-                bool periodicSort = (_speedSortTickCount % 4 == 0);
-                if (countChanged || periodicSort)
+                bool periodicSort = (_speedSortTickCount % 13 == 0);
+                if (countChanged)
+                    process.RefreshConnectionStats();
+
+                if (!freezeConnList && process.Connections.Count > 1 && (countChanged || periodicSort))
                 {
                     var sorted = process.Connections
                         .OrderByDescending(c => c.IsPinned)
-                        // Disconnected connections sink to the bottom of the sorted order
                         .ThenBy(c => c.DisconnectedAt != DateTime.MinValue)
-                        .ThenByDescending(c => c.UploadSpeed + c.DownloadSpeed)
+                        .ThenByDescending(c => (long)((c.UploadSpeed + c.DownloadSpeed) / 5120.0))
                         .ThenByDescending(c => c.TotalDataUsed)
-                        .ThenByDescending(c => c.LastActiveTime)
+                        .ThenBy(c => c.IsInbound ? 1 : 0)
+                        .ThenBy(c => c.IsLocalConnection ? 1 : 0)
                         .ToList();
 
-                    for (int i = 0; i < sorted.Count; i++)
+                    bool sameOrder = sorted.Count == process.Connections.Count;
+                    if (sameOrder)
                     {
-                        int cur = process.Connections.IndexOf(sorted[i]);
-                        if (cur != i) process.Connections.Move(cur, i);
+                        for (int i = 0; i < sorted.Count; i++)
+                        {
+                            if (!ReferenceEquals(sorted[i], process.Connections[i])) { sameOrder = false; break; }
+                        }
+                    }
+
+                    if (!sameOrder)
+                    {
+                        var cPos = new System.Collections.Generic.Dictionary<ProcessConnection, int>(
+                            process.Connections.Count, System.Collections.Generic.ReferenceEqualityComparer.Instance);
+                        for (int i = 0; i < process.Connections.Count; i++)
+                            cPos[process.Connections[i]] = i;
+
+                        for (int i = 0; i < sorted.Count; i++)
+                        {
+                            var item = sorted[i];
+                            if (i < process.Connections.Count && ReferenceEquals(process.Connections[i], item))
+                                continue;
+                            if (cPos.TryGetValue(item, out int cur) && cur != i)
+                            {
+                                process.Connections.Move(cur, i);
+                                int lo = Math.Min(cur, i), hi = Math.Max(cur, i);
+                                for (int k = lo; k <= hi; k++)
+                                    cPos[process.Connections[k]] = k;
+                            }
+                        }
                     }
                 }
 
@@ -1624,8 +1732,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var mainWindow = App.MainWindow as MainWindow;
         if (mainWindow != null)
         {
-            mainWindow.DispatcherQueue.TryEnqueue(() => 
-                mainWindow.AddAlert("Data Limit Reached", $"{processName} has used {usedMB:F0} MB (limit: {limitMB:F0} MB)", "\uE7BA", "#EF4444")
+            mainWindow.DispatcherQueue.TryEnqueue(() =>
+                mainWindow.AddAlert("Data Limit Reached", $"{processName} has used {usedMB:F0} MB (limit: {limitMB:F0} MB)", "\uE7BA", "#EF4444", processName)
             );
         }
     }
@@ -1641,8 +1749,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var mainWindow = App.MainWindow as MainWindow;
         if (mainWindow != null)
         {
-            mainWindow.DispatcherQueue.TryEnqueue(() => 
-                mainWindow.AddAlert("New Network App", $"{processName} is accessing the network for the first time", "\uE7EF", "#0078D4")
+            mainWindow.DispatcherQueue.TryEnqueue(() =>
+                mainWindow.AddAlert("New Network App", $"{processName} is accessing the network for the first time", "\uE7EF", "#0078D4", processName)
             );
         }
     }
@@ -1664,6 +1772,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     // ── Geo-IP enrichment (#18) ───────────────────────────────────────────────
     private void EnrichGeoIp(WinNetControl.Models.ProcessConnection conn)
     {
+        // Only enrich routable public internet IPs (skip loopback, LAN, listening sockets)
+        if (!conn.IsInternetConnection) return;
         string ip = conn.RemoteAddress;
         if (string.IsNullOrEmpty(ip)) return;
 

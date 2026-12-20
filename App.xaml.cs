@@ -54,17 +54,27 @@ public partial class App : Application
     private const int SW_SHOW    = 5;
     private const uint ASFW_ANY  = 0xFFFFFFFF;
 
-    /// <summary>Returns false if another instance is already running (caller should exit).</summary>
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessage(string lpString);
+    [DllImport("user32.dll")]
+    private static extern bool PostMessage(nint hWnd, uint Msg, nint wParam, nint lParam);
+    private static readonly nint HWND_BROADCAST = new(0xFFFF);
+
+    /// <summary>Returns false if another instance is already running (signals it to restore &amp; exits).</summary>
     public static bool EnsureSingleInstance()
     {
         _instanceMutex = new Mutex(true, "WinNetControl_SingleInstance_v2", out bool createdNew);
         if (!createdNew)
         {
-            // Another instance exists — bring it to front
-            nint hwnd = FindWindow(null, "WinNetControl");
+            // Ask the running (possibly tray-hidden) instance to restore itself
+            uint showMsg = RegisterWindowMessage("WinNetControl_ShowMainWindow");
+            if (showMsg != 0)
+                PostMessage(HWND_BROADCAST, showMsg, 0, 0);
+
+            // Also try direct foreground fallback if visible
+            nint hwnd = FindWindow(null, "WinNetControl v3.4");
             if (hwnd == nint.Zero)
             {
-                // Try partial match via process
                 foreach (var p in System.Diagnostics.Process.GetProcessesByName("WinNetControl"))
                 {
                     if (p.MainWindowHandle != nint.Zero) { hwnd = p.MainWindowHandle; break; }
