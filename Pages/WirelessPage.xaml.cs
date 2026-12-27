@@ -327,23 +327,20 @@ public sealed partial class WirelessPage : Page
             ProfileStatus.Text = "Select a saved profile first.";
             return;
         }
-        // Elevated: netsh wlan show profile key=clear
-        string key = await Task.Run(() =>
+        // Run netsh via ElevatedRunner (safe timeout, async drain, elevates if needed)
+        string safeProfile = profile.Replace("\"", "\\\"");
+        var (ok, o) = await ElevatedRunner.RunExecutableAsync("netsh", $"wlan show profile name=\"{safeProfile}\" key=clear");
+        string key;
+        if (!ok && string.IsNullOrWhiteSpace(o))
         {
-            try
-            {
-                var psi = new System.Diagnostics.ProcessStartInfo("netsh",
-                    $"wlan show profile name=\"{profile}\" key=clear")
-                { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
-                using var p = System.Diagnostics.Process.Start(psi)!;
-                string o = p.StandardOutput.ReadToEnd();
-                p.WaitForExit();
-                var m = System.Text.RegularExpressions.Regex.Match(o,
-                    @"Key Content\s*:\s*(.+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                return m.Success ? m.Groups[1].Value.Trim() : "(not found or not stored)";
-            }
-            catch (Exception ex) { return $"Error: {ex.Message}"; }
-        });
+            key = "(could not read profile key)";
+        }
+        else
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(o,
+                @"Key Content\s*:\s*(.+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            key = m.Success ? m.Groups[1].Value.Trim() : "(not found or open network)";
+        }
 
         var dlg = new ContentDialog
         {
