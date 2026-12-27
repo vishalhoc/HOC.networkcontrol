@@ -156,6 +156,9 @@ public sealed partial class SettingsPage : Page
     {
         if (!_loaded || _cfg == null) return;
         _cfg.EnableAnimations = AnimationsSwitch.IsOn;
+        _vm?.SaveConfig();
+    }
+
     private void OnMinimizeToTrayToggled(object sender, RoutedEventArgs e)
     {
         if (!_loaded || _cfg == null) return;
