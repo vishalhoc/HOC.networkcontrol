@@ -362,13 +362,14 @@
                         </Grid.RowDefinitions>
 
                         <!-- Header row -->
-                        <Grid Grid.Row="0" Padding="12,6"
+                        <Grid Grid.Row="0" Padding="12,6" ColumnSpacing="8"
                               Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="55"/>
                                 <ColumnDefinition Width="30"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="55"/>
                                 <ColumnDefinition Width="80"/>
                                 <ColumnDefinition Width="95"/>
                                 <ColumnDefinition Width="75"/>
@@ -377,9 +378,10 @@
                             <TextBlock Grid.Column="1" Text="Dir"     FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
                             <TextBlock Grid.Column="2" Text="Local"   FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
                             <TextBlock Grid.Column="3" Text="Remote"  FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
-                            <TextBlock Grid.Column="4" Text="State"   FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
-                            <TextBlock Grid.Column="5" Text="↑ Up / ↓ Down" FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
-                            <TextBlock Grid.Column="6" Text="Data"    FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="4" Text="Geo"     FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="5" Text="State"   FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="6" Text="↑ Up / ↓ Down" FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="7" Text="Data"    FontSize="10" FontWeight="SemiBold" Foreground="Gray" VerticalAlignment="Center"/>
                         </Grid>
 
                         <!-- Connection list -->
