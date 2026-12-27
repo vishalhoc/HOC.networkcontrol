@@ -182,7 +182,7 @@
 
                         <Grid ColumnSpacing="16" RowSpacing="10">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                            <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
 
                             <ToggleSwitch x:Name="StartWithWindowsSwitch" Header="Start with Windows"
                                           Toggled="OnStartWithWindowsToggled"/>
@@ -197,6 +197,11 @@
                             <ToggleSwitch Grid.Row="1" Grid.Column="1" x:Name="ShowOfflineSwitch"
                                           Header="Show offline / blocked apps"
                                           Toggled="OnShowOfflineToggled"/>
+                            <ToggleSwitch Grid.Row="2" x:Name="MinimizeToTraySwitch"
+                                          Header="Minimize to tray when closing window"
+                                          OffContent="Exit app on close"
+                                          OnContent="Keep running in system tray"
+                                          Toggled="OnMinimizeToTrayToggled"/>
                         </Grid>
                     </StackPanel>
                 </Border>

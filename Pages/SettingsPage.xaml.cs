@@ -61,9 +61,10 @@ public sealed partial class SettingsPage : Page
 
         // Behavior
         StartWithWindowsSwitch.IsOn = FirewallService.IsStartupEnabled();
-        StartMinimizedSwitch.IsOn   = _cfg?.StartMinimized     ?? false;
-        BlockNewAppsSwitch.IsOn     = _cfg?.BlockNewApps        ?? false;
+        StartMinimizedSwitch.IsOn   = _cfg?.StartMinimized        ?? false;
+        BlockNewAppsSwitch.IsOn     = _cfg?.BlockNewApps          ?? false;
         ShowOfflineSwitch.IsOn      = _cfg?.ShowOfflineBlockedApps ?? true;
+        MinimizeToTraySwitch.IsOn   = _cfg?.MinimizeToTrayOnClose ?? true;
 
         // Widget
         double opacity = _cfg?.WidgetOpacity ?? 85.0;
@@ -152,6 +153,11 @@ public sealed partial class SettingsPage : Page
     {
         if (!_loaded || _cfg == null) return;
         _cfg.EnableAnimations = AnimationsSwitch.IsOn;
+    private void OnMinimizeToTrayToggled(object sender, RoutedEventArgs e)
+    {
+        if (!_loaded || _cfg == null) return;
+        _cfg.MinimizeToTrayOnClose = MinimizeToTraySwitch.IsOn;
+        _vm?.SaveConfig();
     }
 
     // ── Widget Customization ───────────────────────────────────────────────────
