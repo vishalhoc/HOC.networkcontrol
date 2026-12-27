@@ -760,17 +760,25 @@ public partial class HttpRequestInfo : ObservableObject
     [ObservableProperty] public partial int             ProcessId   { get; set; }
     [ObservableProperty] public partial string          ProcessName { get; set; } = string.Empty;
     [ObservableProperty] public partial System.DateTime Timestamp   { get; set; } = System.DateTime.Now;
-    [ObservableProperty] public partial int             StatusCode  { get; set; }
-    [ObservableProperty] public partial string ContentType  { get; set; } = string.Empty;
-    [ObservableProperty] public partial long   ResponseSize { get; set; }
+    [ObservableProperty] public partial int             StatusCode      { get; set; }
+    [ObservableProperty] public partial string          ContentType     { get; set; } = string.Empty;
+    [ObservableProperty] public partial long            ResponseSize    { get; set; }
+    [ObservableProperty] public partial long            DurationMs      { get; set; }
+    [ObservableProperty] public partial bool            IsPassThrough   { get; set; }
+    [ObservableProperty] public partial string          RequestHeaders  { get; set; } = string.Empty;
+    [ObservableProperty] public partial string          ResponseHeaders { get; set; } = string.Empty;
 
-    /// <summary>"200 OK", "404 Not Found" etc., empty if not yet received.</summary>
-    public string StatusText => StatusCode > 0 ? $"{StatusCode}" : "—";
+    /// <summary>"200", "404", etc., "—" if not yet received.</summary>
+    public string StatusText   => StatusCode > 0 ? $"{StatusCode}" : "—";
     /// <summary>Formatted timestamp HH:mm:ss.</summary>
-    public string TimeText   => Timestamp.ToString("HH:mm:ss");
+    public string TimeText     => Timestamp.ToString("HH:mm:ss");
     /// <summary>Formatted response size.</summary>
-    public string SizeText   => ResponseSize > 0
+    public string SizeText     => ResponseSize > 0
         ? (ResponseSize < 1024 ? $"{ResponseSize} B" : $"{ResponseSize / 1024.0:F1} KB") : "—";
+    /// <summary>Formatted round-trip time.</summary>
+    public string DurationText => DurationMs > 0 ? $"{DurationMs} ms" : "—";
+    /// <summary>Inspection mode badge.</summary>
+    public string ModeBadge    => IsPassThrough ? "TLS" : (Url.StartsWith("https://", System.StringComparison.OrdinalIgnoreCase) ? "HTTPS" : "HTTP");
 
     // Cascade notifications to computed properties when backing fields change
     partial void OnStatusCodeChanged(int value)
@@ -780,8 +788,10 @@ public partial class HttpRequestInfo : ObservableObject
         OnPropertyChanged(nameof(RowColorHex));
     }
     partial void OnResponseSizeChanged(long value)         => OnPropertyChanged(nameof(SizeText));
+    partial void OnDurationMsChanged(long value)           => OnPropertyChanged(nameof(DurationText));
     partial void OnTimestampChanged(System.DateTime value) => OnPropertyChanged(nameof(TimeText));
     partial void OnMethodChanged(string value)             => OnPropertyChanged(nameof(MethodColorHex));
+    partial void OnIsPassThroughChanged(bool value)        => OnPropertyChanged(nameof(ModeBadge));
 
     // ── Colour hex strings for XAML bindings (no WinUI dependency in model) ──
     public string RowColorHex    => StatusCode >= 400 ? "#0EF44336" : StatusCode >= 300 ? "#0EFF9800" : "Transparent";

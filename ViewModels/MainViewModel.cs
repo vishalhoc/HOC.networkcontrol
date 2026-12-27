@@ -134,6 +134,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _dispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
 
         ProxyService = new HttpProxyService(this);
+        // Never leave stale per-app capture toggles checked when proxy starts stopped
+        if (CurrentConfig.HttpCaptureApps.Count > 0)
+        {
+            CurrentConfig.HttpCaptureApps.Clear();
+            SaveConfig();
+        }
 
         _networkMonitor = new NetworkMonitorService(_dispatcherQueue);
 
@@ -1234,28 +1240,51 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public void ToggleHttpCapture(ProcessNetworkInfo process)
     {
         if (process == null) return;
-        if (process.IsHttpCaptureEnabled)
+        bool enable = process.IsHttpCaptureEnabled;
+
+        // Keep all rows sharing the same ProcessName in sync (e.g. multi-process browsers)
+        foreach (var p in Processes)
         {
-            if (!CurrentConfig.HttpCaptureApps.Contains(process.ProcessName))
+            if (string.Equals(p.ProcessName, process.ProcessName, StringComparison.OrdinalIgnoreCase))
+                p.IsHttpCaptureEnabled = enable;
+        }
+
+        if (enable)
+        {
+            if (!CurrentConfig.HttpCaptureApps.Contains(process.ProcessName, StringComparer.OrdinalIgnoreCase))
                 CurrentConfig.HttpCaptureApps.Add(process.ProcessName);
             ProxyService.SyncCaptureTargets(Processes);
             try
             {
-                // Start in safe pass-through mode when root cert isn't trusted;
-                // never break HTTPS internet across the system!
-                ProxyService.Start(CurrentConfig.EnableSystemProxy);
+                // Always enable Windows system proxy when turning on HTTP capture from Connections,
+                // otherwise NO traffic ever reaches 127.0.0.1:8899!
+                CurrentConfig.EnableSystemProxy = true;
+                ProxyService.Start(setSystemProxy: true);
+
+                // Warn if this app is already locked to a separate per-app adapter proxy (bypasses system proxy)
+                if (CurrentConfig.PreferredAdapters.TryGetValue(process.ProcessName, out var prefNic)
+                    && !string.IsNullOrWhiteSpace(prefNic)
+                    && AdapterProxyService.IsProxyRunningForAdapter(prefNic))
+                {
+                    App.MainWindow?.ShowToast(
+                        "HTTP Inspector",
+                        $"'{process.ProcessName}' is routed via {prefNic} adapter proxy, which bypasses the system proxy. Set its adapter to 'Default' to capture all HTTP traffic.",
+                        "warning");
+                }
             }
             catch (Exception ex)
             {
-                process.IsHttpCaptureEnabled = false;
-                CurrentConfig.HttpCaptureApps.Remove(process.ProcessName);
+                foreach (var p in Processes)
+                    if (string.Equals(p.ProcessName, process.ProcessName, StringComparison.OrdinalIgnoreCase))
+                        p.IsHttpCaptureEnabled = false;
+                CurrentConfig.HttpCaptureApps.RemoveAll(n => string.Equals(n, process.ProcessName, StringComparison.OrdinalIgnoreCase));
                 ProxyService.SyncCaptureTargets(Processes);
                 App.MainWindow?.ShowToast("HTTP Inspector", $"Could not start capture proxy: {ex.Message}", "error");
             }
         }
         else
         {
-            CurrentConfig.HttpCaptureApps.Remove(process.ProcessName);
+            CurrentConfig.HttpCaptureApps.RemoveAll(n => string.Equals(n, process.ProcessName, StringComparison.OrdinalIgnoreCase));
             ProxyService.SyncCaptureTargets(Processes);
 
             // Auto-stop proxy & restore Windows system proxy when NO apps remain enabled!

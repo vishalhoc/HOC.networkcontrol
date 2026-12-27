@@ -97,11 +97,14 @@
                             <TextBlock Text="Disable Proxy" FontSize="12"/>
                         </StackPanel>
                     </Button>
-                    <Button Click="OnInstallCert" Padding="10,5" ToolTipService.ToolTip="Install HTTPS MITM certificate">
+                    <Button Click="OnInstallCert" Padding="10,5" ToolTipService.ToolTip="Install &amp; trust HTTPS MITM certificate (enables full URL/header decryption)">
                         <StackPanel Orientation="Horizontal" Spacing="5">
                             <FontIcon Glyph="&#xE72E;" FontSize="13"/>
-                            <TextBlock Text="Install Cert" FontSize="12"/>
+                            <TextBlock x:Name="CertBtnText" Text="Install Cert" FontSize="12"/>
                         </StackPanel>
+                    </Button>
+                    <Button Click="OnRemoveCert" Padding="8,5" ToolTipService.ToolTip="Remove trusted HTTPS MITM certificate">
+                        <FontIcon Glyph="&#xE74D;" FontSize="12"/>
                     </Button>
                     <Button Click="OnFixConnectivity" Padding="10,5"
                             ToolTipService.ToolTip="Emergency: clear stuck proxy from registry">
@@ -130,6 +133,7 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
             <!-- Toolbar -->
@@ -141,7 +145,9 @@
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="12"/>
+                        <ColumnDefinition Width="120"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="12"/>
                         <ColumnDefinition Width="Auto"/>
@@ -154,27 +160,42 @@
                             <TextBlock x:Name="HttpCaptureBtnText" Text="Start Capture"/>
                         </StackPanel>
                     </Button>
-                    <Button Grid.Column="1" Click="OnClearRequests" Padding="10,6" Margin="6,0,0,0"
+                    <ToggleButton x:Name="PauseCaptureBtn" Grid.Column="1" Click="OnPauseCapture" Padding="10,6" Margin="6,0,0,0"
+                                  ToolTipService.ToolTip="Pause/Resume recording new requests">
+                        <FontIcon Glyph="&#xE769;" FontSize="13"/>
+                    </ToggleButton>
+                    <Button Grid.Column="2" Click="OnClearRequests" Padding="10,6" Margin="6,0,0,0"
                             ToolTipService.ToolTip="Clear all captured requests">
                         <FontIcon Glyph="&#xE74D;" FontSize="14"/>
                     </Button>
-                    <Button Grid.Column="2" Click="OnExportCsv" Padding="10,6" Margin="6,0,0,0"
+                    <Button Grid.Column="3" Click="OnExportCsv" Padding="10,6" Margin="6,0,0,0"
                             ToolTipService.ToolTip="Export to CSV">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <FontIcon Glyph="&#xE9F9;" FontSize="14"/>
                             <TextBlock Text="Export CSV"/>
                         </StackPanel>
                     </Button>
-                    <Rectangle Grid.Column="3" Width="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,2"/>
-                    <TextBox x:Name="FilterBox" Grid.Column="4"
+                    <Rectangle Grid.Column="4" Width="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,2"/>
+                    <ComboBox x:Name="MethodFilterCombo" Grid.Column="5" SelectedIndex="0" Margin="0,0,8,0"
+                              HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                              SelectionChanged="OnMethodFilterChanged">
+                        <ComboBoxItem Content="All Methods" Tag="ALL"/>
+                        <ComboBoxItem Content="GET" Tag="GET"/>
+                        <ComboBoxItem Content="POST" Tag="POST"/>
+                        <ComboBoxItem Content="PUT / PATCH" Tag="WRITE"/>
+                        <ComboBoxItem Content="DELETE" Tag="DELETE"/>
+                        <ComboBoxItem Content="CONNECT (TLS)" Tag="CONNECT"/>
+                        <ComboBoxItem Content="Errors (4xx/5xx)" Tag="ERR"/>
+                    </ComboBox>
+                    <TextBox x:Name="FilterBox" Grid.Column="6"
                              PlaceholderText="Filter by host, URL, method, or app name…"
                              TextChanged="OnFilterChanged" VerticalAlignment="Center"/>
-                    <Rectangle Grid.Column="5" Width="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,2"/>
-                    <ToggleSwitch x:Name="CaptureAllToggle" Grid.Column="6"
+                    <Rectangle Grid.Column="7" Width="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,2"/>
+                    <ToggleSwitch x:Name="CaptureAllToggle" Grid.Column="8"
                                   Header="" OnContent="All apps" OffContent="Per-app"
                                   IsOn="True" Toggled="OnCaptureAllToggled"
                                   VerticalAlignment="Center" MinWidth="0"/>
-                    <ToggleButton x:Name="AutoScrollToggle" Grid.Column="7" Margin="6,0,0,0"
+                    <ToggleButton x:Name="AutoScrollToggle" Grid.Column="9" Margin="6,0,0,0"
                                   IsChecked="True" ToolTipService.ToolTip="Auto-scroll to newest">
                         <FontIcon Glyph="&#xE74B;" FontSize="14"/>
                     </ToggleButton>
@@ -184,6 +205,7 @@
             <!-- Request list -->
             <ListView x:Name="RequestsListView" Grid.Row="1"
                       SelectionMode="Single" IsItemClickEnabled="False"
+                      SelectionChanged="OnRequestSelected"
                       FontFamily="Consolas" FontSize="12">
                 <ListView.ItemContainerStyle>
                     <Style TargetType="ListViewItem">
@@ -198,20 +220,24 @@
                           BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="70"/>
-                            <ColumnDefinition Width="80"/>
-                            <ColumnDefinition Width="55"/>
-                            <ColumnDefinition Width="200"/>
+                            <ColumnDefinition Width="95"/>
+                            <ColumnDefinition Width="68"/>
+                            <ColumnDefinition Width="48"/>
+                            <ColumnDefinition Width="190"/>
                             <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="60"/>
-                            <ColumnDefinition Width="70"/>
+                            <ColumnDefinition Width="56"/>
+                            <ColumnDefinition Width="68"/>
+                            <ColumnDefinition Width="64"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="Time"    FontWeight="SemiBold" FontSize="11"/>
                         <TextBlock Grid.Column="1" Text="App"     FontWeight="SemiBold" FontSize="11"/>
                         <TextBlock Grid.Column="2" Text="Method"  FontWeight="SemiBold" FontSize="11"/>
-                        <TextBlock Grid.Column="3" Text="Host"    FontWeight="SemiBold" FontSize="11"/>
-                        <TextBlock Grid.Column="4" Text="URL"     FontWeight="SemiBold" FontSize="11"/>
-                        <TextBlock Grid.Column="5" Text="Status"  FontWeight="SemiBold" FontSize="11"/>
-                        <TextBlock Grid.Column="6" Text="Size"    FontWeight="SemiBold" FontSize="11"/>
+                        <TextBlock Grid.Column="3" Text="Mode"    FontWeight="SemiBold" FontSize="11"/>
+                        <TextBlock Grid.Column="4" Text="Host"    FontWeight="SemiBold" FontSize="11"/>
+                        <TextBlock Grid.Column="5" Text="URL"     FontWeight="SemiBold" FontSize="11"/>
+                        <TextBlock Grid.Column="6" Text="Status"  FontWeight="SemiBold" FontSize="11"/>
+                        <TextBlock Grid.Column="7" Text="Size"    FontWeight="SemiBold" FontSize="11"/>
+                        <TextBlock Grid.Column="8" Text="Time"    FontWeight="SemiBold" FontSize="11"/>
                     </Grid>
                 </ListView.Header>
                 <ListView.ItemTemplate>
@@ -219,20 +245,24 @@
                         <Grid Padding="12,3">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="70"/>
-                                <ColumnDefinition Width="80"/>
-                                <ColumnDefinition Width="55"/>
-                                <ColumnDefinition Width="200"/>
+                                <ColumnDefinition Width="95"/>
+                                <ColumnDefinition Width="68"/>
+                                <ColumnDefinition Width="48"/>
+                                <ColumnDefinition Width="190"/>
                                 <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="60"/>
-                                <ColumnDefinition Width="70"/>
+                                <ColumnDefinition Width="56"/>
+                                <ColumnDefinition Width="68"/>
+                                <ColumnDefinition Width="64"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{Binding TimeText}"   TextTrimming="CharacterEllipsis"/>
-                            <TextBlock Grid.Column="1" Text="{Binding ProcessName}" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock Grid.Column="2" Text="{Binding Method}"     TextTrimming="CharacterEllipsis"/>
-                            <TextBlock Grid.Column="3" Text="{Binding Host}"       TextTrimming="CharacterEllipsis"/>
-                            <TextBlock Grid.Column="4" Text="{Binding Url}"        TextTrimming="CharacterEllipsis" Opacity="0.75"/>
-                            <TextBlock Grid.Column="5" Text="{Binding StatusText}" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock Grid.Column="6" Text="{Binding SizeText}"   TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Grid.Column="0" Text="{Binding TimeText}"     TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Grid.Column="1" Text="{Binding ProcessName}"  TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Grid.Column="2" Text="{Binding Method}"       TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+                            <TextBlock Grid.Column="3" Text="{Binding ModeBadge}"    TextTrimming="CharacterEllipsis" FontSize="10" Opacity="0.75"/>
+                            <TextBlock Grid.Column="4" Text="{Binding Host}"         TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Grid.Column="5" Text="{Binding Url}"          TextTrimming="CharacterEllipsis" Opacity="0.75"/>
+                            <TextBlock Grid.Column="6" Text="{Binding StatusText}"   TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Grid.Column="7" Text="{Binding SizeText}"     TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Grid.Column="8" Text="{Binding DurationText}" TextTrimming="CharacterEllipsis" Opacity="0.75"/>
                             <Grid.ContextFlyout>
                                 <MenuFlyout>
                                     <MenuFlyoutItem Text="Copy URL"        Click="OnCopyUrl"/>
@@ -248,6 +278,50 @@
                     </DataTemplate>
                 </ListView.ItemTemplate>
             </ListView>
+
+            <!-- Request Details Inspector Drawer -->
+            <Border x:Name="DetailPanel" Grid.Row="2" Visibility="Collapsed"
+                    MaxHeight="210" Padding="14,10"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
+                <Grid RowSpacing="6" ColumnSpacing="14">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid Grid.ColumnSpan="2" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="DetailSummaryText" FontSize="12" FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True" VerticalAlignment="Center"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                            <Button Padding="8,3" FontSize="11" Click="OnDetailCopyUrl">Copy URL</Button>
+                            <Button Padding="8,3" FontSize="11" Click="OnDetailBlockHost">Block Host</Button>
+                            <Button Padding="8,3" FontSize="11" Click="OnCloseDetailPanel">Close</Button>
+                        </StackPanel>
+                    </Grid>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="Request Headers" FontSize="10" Foreground="Gray" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="DetailReqHeaders" FontFamily="Consolas" FontSize="10"
+                                       TextWrapping="Wrap" IsTextSelectionEnabled="True" Text="—"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                    <ScrollViewer Grid.Row="1" Grid.Column="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="Response Headers" FontSize="10" Foreground="Gray" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="DetailRespHeaders" FontFamily="Consolas" FontSize="10"
+                                       TextWrapping="Wrap" IsTextSelectionEnabled="True" Text="—"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </Border>
         </Grid>
 
         <!-- ── Status bar ─────────────────────────────────────────────────── -->

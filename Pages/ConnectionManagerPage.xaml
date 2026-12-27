@@ -826,6 +826,9 @@
                                     <MenuFlyoutItem Text="Open Advanced QoS Manager" Click="OnCtxOpenQosManager">
                                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE713;"/></MenuFlyoutItem.Icon>
                                     </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="Launch via HTTP Inspector (No Sys Proxy)" Click="OnCtxLaunchViaHttpInspector">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE774;" Foreground="#38BDF8"/></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
                                     <MenuFlyoutSeparator/>
                                     <MenuFlyoutItem Text="Copy Name" Click="OnCtxCopyName">
                                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;"/></MenuFlyoutItem.Icon>

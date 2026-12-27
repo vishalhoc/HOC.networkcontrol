@@ -19,6 +19,7 @@ public sealed partial class HttpInspectorWindow : Window
     private readonly ViewModels.MainViewModel      _viewModel;
     private readonly int?                          _filterPid;
     private readonly string                        _filterApp;
+    private readonly string                        _filterAppPath;
 
     private readonly ObservableCollection<HttpRequestInfo> _all     = new();
     private readonly ObservableCollection<HttpRequestInfo> _visible = new();
@@ -38,10 +39,20 @@ public sealed partial class HttpInspectorWindow : Window
         _proxy     = viewModel.ProxyService;
         _filterPid = processId;
         _filterApp = appName;
+        _filterAppPath = !string.IsNullOrEmpty(appName)
+            ? (_viewModel.Processes.FirstOrDefault(p =>
+                  string.Equals(p.ProcessName, appName, StringComparison.OrdinalIgnoreCase) &&
+                  !string.IsNullOrWhiteSpace(p.ProcessPath))?.ProcessPath ?? "")
+            : "";
+
+        if (!string.IsNullOrEmpty(_filterApp) && !string.IsNullOrEmpty(_filterAppPath))
+            LaunchAppProxyBtn.Visibility = Visibility.Visible;
 
         this.Title = processId.HasValue
             ? $"HTTP Inspector  \u2014  {appName} (PID {processId})"
             : "HTTP Inspector  \u2014  Global";
+
+        _proxy.OpenWindowCount++;
 
         // Seed existing captured requests
         foreach (var r in _proxy.Requests)
@@ -62,25 +73,54 @@ public sealed partial class HttpInspectorWindow : Window
     private void OnRequestsCollectionChanged(object? sender,
         System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
     {
-        if (e.NewItems == null) return;
-        foreach (HttpRequestInfo r in e.NewItems)
+        if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
         {
-            if (!MatchesPidFilter(r)) continue;
-            _all.Add(r);
-            if (PassesTextFilter(r))
+            DispatcherQueue.TryEnqueue(() =>
             {
-                _visible.Add(r);
-                if (AutoScrollToggle?.IsChecked == true && _visible.Count > 0)
-                    RequestsListView.ScrollIntoView(_visible[^1]);
-            }
+                _all.Clear();
+                _visible.Clear();
+                UpdateBars();
+            });
+            return;
         }
+        if (e.NewItems == null) return;
+        var added = e.NewItems.OfType<HttpRequestInfo>().ToList();
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            foreach (var r in added)
+            {
+                if (!MatchesPidFilter(r)) continue;
+                _all.Add(r);
+                if (PassesTextFilter(r))
+                {
+                    _visible.Add(r);
+                    if (AutoScrollToggle?.IsChecked == true && _visible.Count > 0)
+                        RequestsListView.ScrollIntoView(_visible[^1]);
+                }
+            }
+            UpdateBars();
+        });
+    }
+
+    private void OnCaptureAllChanged(object sender, RoutedEventArgs e)
+    {
+        _all.Clear();
+        foreach (var r in _proxy.Requests)
+            if (MatchesPidFilter(r)) _all.Add(r);
+        ApplyTextFilter();
         UpdateBars();
     }
 
     private bool MatchesPidFilter(HttpRequestInfo r)
     {
         if (CaptureAllToggle?.IsChecked == true) return true;
-        return !_filterPid.HasValue || r.ProcessId == _filterPid.Value;
+        if (!_filterPid.HasValue && string.IsNullOrEmpty(_filterApp)) return true;
+        if (_filterPid.HasValue && r.ProcessId == _filterPid.Value) return true;
+        // Match by ProcessName so multi-process apps (Chrome, Edge, Discord, Spotify) capture child network PIDs!
+        if (!string.IsNullOrEmpty(_filterApp) &&
+            string.Equals(r.ProcessName, _filterApp, StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
     }
 
     private bool PassesTextFilter(HttpRequestInfo r)
@@ -146,9 +186,37 @@ public sealed partial class HttpInspectorWindow : Window
         CaptureAppsText.Text = captureApps.Count > 0
             ? string.Join(", ", captureApps)
             : "(none — enable on an app in the main list)";
+
+        // Explain clearly if proxy IS working for other apps while filtered app shows 0
+        if (_visible.Count == 0 && _proxy.IsRunning && CaptureAllToggle?.IsChecked != true)
+        {
+            if (_proxy.OtherAppRequestCount > 0)
+            {
+                StatusBar.Text = $"Proxy is live ({_proxy.OtherAppRequestCount} req from other apps like {_proxy.LastOtherAppName}). Click 'Capture All' — or restart '{_filterApp}' (existing/127.0.0.1 sockets bypass proxy).";
+            }
+            else if (!string.IsNullOrEmpty(_filterApp))
+            {
+                StatusBar.Text = $"Listening on 127.0.0.1:{HttpProxyService.ProxyPort} for '{_filterApp}'. Note: existing sockets & 127.0.0.1 loopback bypass HTTP proxy — right-click a connection row → 'Capture Packets (Live)' for raw packets.";
+            }
+        }
     }
 
     // ── Proxy toolbar actions ─────────────────────────────────────────────────
+    private async void OnLaunchAppOnlyProxy(object s, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_filterApp) || string.IsNullOrEmpty(_filterAppPath)) return;
+        LaunchAppProxyBtn.IsEnabled = false;
+        StatusBar.Text = $"Starting proxy (no system proxy) & relaunching '{_filterApp}'…";
+        _proxy.IsPaused = false;
+
+        var (ok, msg) = await System.Threading.Tasks.Task.Run(() =>
+            _proxy.LaunchAppThroughInspector(_filterApp, _filterAppPath, closeExisting: true));
+
+        LaunchAppProxyBtn.IsEnabled = true;
+        RefreshProxyStatus();
+        StatusBar.Text = ok ? $"\u2713  {msg}" : $"\u2717  {msg}";
+    }
+
     private void OnEnableSystemProxy(object s, RoutedEventArgs e)
     {
         // Always ensure the capture proxy is RUNNING before pointing Windows at it!
@@ -204,11 +272,13 @@ public sealed partial class HttpInspectorWindow : Window
     {
         try
         {
-            bool useSystemProxy = _viewModel.CurrentConfig.EnableSystemProxy;
-            _proxy.Start(useSystemProxy);
+            _proxy.IsPaused = false;
+            _viewModel.CurrentConfig.EnableSystemProxy = true;
+            _proxy.Start(setSystemProxy: true);
             RefreshProxyStatus();
-            StatusBar.Text = $"\u25cf  Capturing on port {HttpProxyService.ProxyPort}" +
-                             (useSystemProxy ? " (system proxy active)" : " (manual proxy mode)");
+            StatusBar.Text = _proxy.IsDecryptingSsl
+                ? $"\u25cf  Capturing on 127.0.0.1:{HttpProxyService.ProxyPort} (system proxy ON, HTTPS decrypt ON)"
+                : $"\u25cf  Capturing on 127.0.0.1:{HttpProxyService.ProxyPort} (system proxy ON, TLS pass-through — install cert for full URLs)";
         }
         catch (Exception ex) { StatusBar.Text = $"\u2717  {ex.Message}"; }
     }
@@ -403,13 +473,30 @@ public sealed partial class HttpInspectorWindow : Window
         _proxy.Requests.CollectionChanged -= OnRequestsCollectionChanged;
         _all.Clear();
         _visible.Clear();
-        // Safety guarantee: stop capture proxy & restore Windows system proxy on close
-        // so closing HTTP Inspector can NEVER leave all apps stuck offline!
-        try
+        _proxy.OpenWindowCount = Math.Max(0, _proxy.OpenWindowCount - 1);
+
+        // Turn off this app's toggle when its dedicated window closes (if no other inspector window is open)
+        if (_proxy.OpenWindowCount == 0)
         {
-            if (_proxy.IsRunning) _proxy.Stop();
-            HttpProxyService.ForceRestoreSystemProxy();
+            if (!string.IsNullOrEmpty(_filterApp))
+            {
+                foreach (var p in _viewModel.Processes)
+                    if (string.Equals(p.ProcessName, _filterApp, StringComparison.OrdinalIgnoreCase))
+                        p.IsHttpCaptureEnabled = false;
+                _viewModel.CurrentConfig.HttpCaptureApps.RemoveAll(
+                    n => string.Equals(n, _filterApp, StringComparison.OrdinalIgnoreCase));
+                _proxy.SyncCaptureTargets(_viewModel.Processes);
+                _viewModel.SaveConfig();
+            }
+            if (_viewModel.CurrentConfig.HttpCaptureApps.Count == 0)
+            {
+                try
+                {
+                    if (_proxy.IsRunning) _proxy.Stop();
+                    HttpProxyService.ForceRestoreSystemProxy();
+                }
+                catch { }
+            }
         }
-        catch { }
     }
 }

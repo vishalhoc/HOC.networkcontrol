@@ -44,8 +44,16 @@
                 <!-- Proxy control buttons -->
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
                             VerticalAlignment="Center">
+                    <Button x:Name="LaunchAppProxyBtn" Padding="10,6" Click="OnLaunchAppOnlyProxy"
+                            Visibility="Collapsed"
+                            ToolTipService.ToolTip="Relaunch only this app routed through 127.0.0.1:8899 without changing the Windows system proxy.">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <FontIcon Glyph="&#xE774;" FontSize="12" Foreground="#38BDF8"/>
+                            <TextBlock Text="App-Only Proxy" FontSize="12"/>
+                        </StackPanel>
+                    </Button>
                     <Button x:Name="EnableProxyBtn" Padding="10,6" Click="OnEnableSystemProxy"
-                            ToolTipService.ToolTip="Set WinNetControl as the system HTTP/HTTPS proxy (port 8080). Required for HTTP traffic capture.">
+                            ToolTipService.ToolTip="Set WinNetControl as the system HTTP/HTTPS proxy (port 8899). Required for HTTP traffic capture.">
                         <StackPanel Orientation="Horizontal" Spacing="5">
                             <FontIcon Glyph="&#xE703;" FontSize="12"/>
                             <TextBlock Text="Enable System Proxy" FontSize="12"/>
@@ -149,7 +157,8 @@
                         </StackPanel>
                     </ToggleButton>
                     <ToggleButton x:Name="CaptureAllToggle" IsChecked="False" Padding="8,5"
-                                  ToolTipService.ToolTip="Capture HTTP for ALL processes, not just apps with the toggle on">
+                                  Click="OnCaptureAllChanged"
+                                  ToolTipService.ToolTip="Capture HTTP for ALL processes, not just the selected app">
                         <TextBlock Text="Capture All" FontSize="12"/>
                     </ToggleButton>
                 </StackPanel>

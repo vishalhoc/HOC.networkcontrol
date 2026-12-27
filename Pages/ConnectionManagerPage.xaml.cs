@@ -1042,6 +1042,31 @@ public sealed partial class ConnectionManagerPage : Page
     private void OnCtxOpenQosManager(object sender, RoutedEventArgs e)
         => (App.MainWindow)?.NavigateTo("Qos");
 
+    private async void OnCtxLaunchViaHttpInspector(object sender, RoutedEventArgs e)
+    {
+        var proc = _ctxProcess;
+        if (proc == null || ViewModel == null) return;
+
+        foreach (var p in ViewModel.Processes)
+            if (string.Equals(p.ProcessName, proc.ProcessName, StringComparison.OrdinalIgnoreCase))
+                p.IsHttpCaptureEnabled = true;
+
+        if (!ViewModel.CurrentConfig.HttpCaptureApps.Contains(proc.ProcessName, StringComparer.OrdinalIgnoreCase))
+            ViewModel.CurrentConfig.HttpCaptureApps.Add(proc.ProcessName);
+        ViewModel.ProxyService.SyncCaptureTargets(ViewModel.Processes);
+        ViewModel.SaveConfig();
+
+        var (ok, msg) = await System.Threading.Tasks.Task.Run(() =>
+            ViewModel.ProxyService.LaunchAppThroughInspector(proc.ProcessName, proc.ProcessPath ?? "", closeExisting: true));
+
+        App.MainWindow?.ShowToast("HTTP Inspector (Per-App)", msg, ok ? "success" : "warning");
+        if (ok)
+        {
+            var w = new HttpInspectorWindow(ViewModel, proc.ProcessId, proc.ProcessName);
+            w.Activate();
+        }
+    }
+
     private void OnCtxBlock(object sender, RoutedEventArgs e)
     {
         if (_ctxProcess == null) return;

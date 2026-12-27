@@ -23,7 +23,9 @@ public sealed partial class HttpInspectorPage : Page
     private readonly ObservableCollection<HttpRequestInfo> _all     = new();
     private readonly ObservableCollection<HttpRequestInfo> _visible = new();
 
-    private string _filterText = string.Empty;
+    private string _filterText   = string.Empty;
+    private string _methodFilter = "ALL";
+    private HttpRequestInfo? _selectedRequest;
     private Timer? _pollTimer;
 
     // ── Init ─────────────────────────────────────────────────────────────────
@@ -41,11 +43,13 @@ public sealed partial class HttpInspectorPage : Page
             _vm    = vm;
             _proxy = vm.ProxyService;
 
+            // Default to Per-app view when user already toggled specific apps on in Connections
+            bool hasPerApp = _vm.CurrentConfig.HttpCaptureApps.Count > 0;
+            CaptureAllToggle.IsOn = !hasPerApp;
+            PauseCaptureBtn.IsChecked = _proxy.IsPaused;
+
             // Seed any already-captured requests
-            _all.Clear();
-            _visible.Clear();
-            foreach (var r in _proxy.Requests)
-                if (MatchesPidFilter(r)) AddToVisible(r);
+            RebuildLists();
 
             _proxy.Requests.CollectionChanged += OnRequestsChanged;
 
@@ -53,6 +57,7 @@ public sealed partial class HttpInspectorPage : Page
             _pollTimer = new Timer(_ =>
                 DispatcherQueue.TryEnqueue(RefreshProxyStatus), null, 0, 2000);
 
+            RefreshProxyStatus();
             UpdateBars();
         }
     }
@@ -70,10 +75,21 @@ public sealed partial class HttpInspectorPage : Page
     private void OnRequestsChanged(object? sender,
         System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
     {
+        if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                _all.Clear();
+                _visible.Clear();
+                UpdateBars();
+            });
+            return;
+        }
         if (e.NewItems == null) return;
+        var added = e.NewItems.OfType<HttpRequestInfo>().ToList();
         DispatcherQueue.TryEnqueue(() =>
         {
-            foreach (HttpRequestInfo r in e.NewItems)
+            foreach (var r in added)
             {
                 if (!MatchesPidFilter(r)) continue;
                 _all.Add(r);
@@ -81,6 +97,21 @@ public sealed partial class HttpInspectorPage : Page
             }
             UpdateBars();
         });
+    }
+
+    private void RebuildLists()
+    {
+        _all.Clear();
+        _visible.Clear();
+        if (_proxy != null)
+        {
+            foreach (var r in _proxy.Requests)
+            {
+                if (!MatchesPidFilter(r)) continue;
+                _all.Add(r);
+                if (PassesTextFilter(r)) _visible.Add(r);
+            }
+        }
     }
 
     private void AddToVisible(HttpRequestInfo r)
@@ -93,22 +124,40 @@ public sealed partial class HttpInspectorPage : Page
     // ── Filters ───────────────────────────────────────────────────────────────
     private bool MatchesPidFilter(HttpRequestInfo r)
     {
-        // CaptureAllToggle = show everything; otherwise filter by enabled apps
+        // CaptureAllToggle = show everything; otherwise filter by enabled apps (Processes OR Config)
         if (CaptureAllToggle.IsOn) return true;
         if (_vm == null) return true;
-        return _vm.Processes.Any(p =>
-            p.IsHttpCaptureEnabled &&
-            p.ProcessName.Equals(r.ProcessName, StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrEmpty(r.ProcessName)) return false;
+
+        return _vm.CurrentConfig.HttpCaptureApps.Contains(r.ProcessName, StringComparer.OrdinalIgnoreCase)
+            || _vm.Processes.Any(p =>
+                p.IsHttpCaptureEnabled &&
+                p.ProcessName.Equals(r.ProcessName, StringComparison.OrdinalIgnoreCase));
     }
 
     private bool PassesTextFilter(HttpRequestInfo r)
     {
+        // Method / status filter
+        bool methodOk = _methodFilter switch
+        {
+            "GET"     => r.Method.Equals("GET", StringComparison.OrdinalIgnoreCase),
+            "POST"    => r.Method.Equals("POST", StringComparison.OrdinalIgnoreCase),
+            "WRITE"   => r.Method.Equals("PUT", StringComparison.OrdinalIgnoreCase)
+                      || r.Method.Equals("PATCH", StringComparison.OrdinalIgnoreCase),
+            "DELETE"  => r.Method.Equals("DELETE", StringComparison.OrdinalIgnoreCase),
+            "CONNECT" => r.Method.Equals("CONNECT", StringComparison.OrdinalIgnoreCase),
+            "ERR"     => r.StatusCode >= 400,
+            _         => true
+        };
+        if (!methodOk) return false;
+
         if (string.IsNullOrEmpty(_filterText)) return true;
         string t = _filterText;
         return r.Host.Contains(t, StringComparison.OrdinalIgnoreCase)
             || r.Url.Contains(t, StringComparison.OrdinalIgnoreCase)
             || r.Method.Contains(t, StringComparison.OrdinalIgnoreCase)
-            || r.ProcessName.Contains(t, StringComparison.OrdinalIgnoreCase);
+            || r.ProcessName.Contains(t, StringComparison.OrdinalIgnoreCase)
+            || r.StatusText.Contains(t, StringComparison.OrdinalIgnoreCase);
     }
 
     private void ApplyTextFilter()
@@ -143,26 +192,33 @@ public sealed partial class HttpInspectorPage : Page
                          : $"External: {st.Server}")
             : "No Proxy Active";
 
+        // Keep Start/Stop button synced with actual proxy state
+        HttpCaptureIcon.Glyph   = _proxy.IsRunning ? "\uE103" : "\uE102";
+        HttpCaptureBtnText.Text = _proxy.IsRunning ? "Stop Capture" : "Start Capture";
+        bool certTrusted = _proxy.IsRootCertificateTrusted();
+        CertBtnText.Text = certTrusted ? "Cert Trusted ✓" : "Install Cert";
+
         ProxyDetailText.Text = st.Enabled
             ? (st.IsOurs
-                ? (_proxy.IsRunning ? "Capture is running." : "⚠  Proxy set but capture is STOPPED!")
+                ? (_proxy.IsRunning
+                    ? (_proxy.IsDecryptingSsl ? "Capturing (HTTPS decrypt ON)." : "Capturing (TLS pass-through — install cert for full URLs).")
+                    : "⚠  Proxy set but capture is STOPPED!")
                 : "Another proxy is set. WinNetControl is NOT capturing.")
             : (_proxy.IsRunning
-                ? "⚠  Capture running but system proxy is NOT set — traffic won't be intercepted."
-                : "Press 'Enable Proxy' then 'Start Capture'.");
+                ? "⚠  Capture running but system proxy is NOT set — click 'Enable Proxy'."
+                : "Press 'Start Capture' to begin intercepting.");
 
         bool stale = st.Enabled && st.IsOurs && !_proxy.IsRunning;
         OfflineBanner.Visibility = stale ? Visibility.Visible : Visibility.Collapsed;
 
         if (_vm != null)
         {
-            var captureApps = _vm.Processes
-                .Where(p => p.IsHttpCaptureEnabled)
-                .Select(p => p.ProcessName)
+            var captureApps = _vm.CurrentConfig.HttpCaptureApps
+                .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
             CaptureAppsText.Text = captureApps.Count > 0
                 ? "Capturing: " + string.Join(", ", captureApps)
-                : "(no apps selected for capture — enable HTTP Capture on an app in Connections)";
+                : "(All apps mode — toggle HTTP on an app in Connections to filter)";
         }
     }
 
@@ -191,17 +247,19 @@ public sealed partial class HttpInspectorPage : Page
 
     private void OnDisableSystemProxy(object sender, RoutedEventArgs e)
     {
+        if (_proxy?.IsRunning == true) _proxy.Stop();
         HttpProxyService.ForceRestoreSystemProxy();
         RefreshProxyStatus();
-        StatusBar.Text = "✓  System proxy removed. Apps connect directly.";
+        StatusBar.Text = "✓  Capture stopped & system proxy removed. Apps connect directly.";
     }
 
     private void OnFixConnectivity(object sender, RoutedEventArgs e)
     {
         if (_proxy?.IsRunning == true) _proxy.Stop();
         HttpProxyService.ForceRestoreSystemProxy();
+        _ = System.Threading.Tasks.Task.Run(NetworkOptimizeService.ResetWinHttpProxy);
         RefreshProxyStatus();
-        StatusBar.Text = "✓  Proxy cleared from registry. Internet should be restored.";
+        StatusBar.Text = "✓  Proxy cleared from registry & WinHTTP. Internet should be restored.";
     }
 
     private void OnInstallCert(object sender, RoutedEventArgs e)
@@ -209,9 +267,21 @@ public sealed partial class HttpInspectorPage : Page
         try
         {
             _proxy?.InstallCertificate();
-            StatusBar.Text = "✓  HTTPS certificate installed. Restart browser if needed.";
+            RefreshProxyStatus();
+            StatusBar.Text = "✓  HTTPS certificate installed. Stop & restart capture (and restart browser) to decrypt HTTPS.";
         }
         catch (Exception ex) { StatusBar.Text = $"✗  Cert error: {ex.Message}"; }
+    }
+
+    private void OnRemoveCert(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            _proxy?.UninstallCertificate();
+            RefreshProxyStatus();
+            StatusBar.Text = "✓  HTTPS certificate removed. Capture will use safe TLS pass-through.";
+        }
+        catch (Exception ex) { StatusBar.Text = $"✗  Cert removal error: {ex.Message}"; }
     }
 
     // ── Capture toolbar ───────────────────────────────────────────────────────
@@ -223,21 +293,73 @@ public sealed partial class HttpInspectorPage : Page
             if (_proxy.IsRunning)
             {
                 _proxy.Stop();
-                HttpCaptureIcon.Glyph     = "\uE102";
-                HttpCaptureBtnText.Text   = "Start Capture";
-                StatusBar.Text            = "■  Capture stopped. System proxy cleared.";
+                StatusBar.Text = "■  Capture stopped. System proxy cleared.";
                 RefreshProxyStatus();
                 return;
             }
-            bool useSystemProxy = _vm?.CurrentConfig.EnableSystemProxy ?? true;
-            _proxy.Start(useSystemProxy);
-            HttpCaptureIcon.Glyph   = "\uE103";
-            HttpCaptureBtnText.Text = "Stop Capture";
+            _proxy.IsPaused = false;
+            PauseCaptureBtn.IsChecked = false;
+            if (_vm != null) _vm.CurrentConfig.EnableSystemProxy = true;
+            _proxy.Start(setSystemProxy: true);
             RefreshProxyStatus();
-            StatusBar.Text = $"●  Capturing on port {HttpProxyService.ProxyPort}" +
-                             (useSystemProxy ? " (system proxy active)" : " (manual proxy mode)");
+            StatusBar.Text = _proxy.IsDecryptingSsl
+                ? $"●  Capturing on 127.0.0.1:{HttpProxyService.ProxyPort} (system proxy ON, HTTPS decrypt ON)"
+                : $"●  Capturing on 127.0.0.1:{HttpProxyService.ProxyPort} (system proxy ON, TLS pass-through)";
         }
         catch (Exception ex) { StatusBar.Text = $"✗  {ex.Message}"; }
+    }
+
+    private void OnPauseCapture(object sender, RoutedEventArgs e)
+    {
+        if (_proxy == null) return;
+        _proxy.IsPaused = PauseCaptureBtn.IsChecked == true;
+        StatusBar.Text = _proxy.IsPaused ? "⏸  Capture paused (proxy stays alive so internet keeps working)." : "●  Capture resumed.";
+    }
+
+    private void OnMethodFilterChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (MethodFilterCombo?.SelectedItem is ComboBoxItem item && item.Tag is string tag)
+        {
+            _methodFilter = tag;
+            ApplyTextFilter();
+            UpdateBars();
+        }
+    }
+
+    private void OnRequestSelected(object sender, SelectionChangedEventArgs e)
+    {
+        if (RequestsListView.SelectedItem is not HttpRequestInfo r)
+        {
+            DetailPanel.Visibility = Visibility.Collapsed;
+            _selectedRequest = null;
+            return;
+        }
+        _selectedRequest = r;
+        DetailSummaryText.Text = $"{r.Method} {r.StatusText}  ·  {r.ModeBadge}  ·  {r.DurationText}  ·  {r.SizeText}  ·  {r.Url}";
+        DetailReqHeaders.Text  = string.IsNullOrWhiteSpace(r.RequestHeaders) ? "(none captured)" : r.RequestHeaders;
+        DetailRespHeaders.Text = string.IsNullOrWhiteSpace(r.ResponseHeaders) ? "(pending / none)" : r.ResponseHeaders;
+        DetailPanel.Visibility = Visibility.Visible;
+    }
+
+    private void OnDetailCopyUrl(object sender, RoutedEventArgs e)
+    {
+        if (_selectedRequest == null) return;
+        var dp = new DataPackage(); dp.SetText(_selectedRequest.Url); Clipboard.SetContent(dp);
+        StatusBar.Text = "URL copied.";
+    }
+
+    private async void OnDetailBlockHost(object sender, RoutedEventArgs e)
+    {
+        if (_selectedRequest == null || string.IsNullOrWhiteSpace(_selectedRequest.Host)) return;
+        var (ok, err) = HostsFileService.BlockDomain(_selectedRequest.Host.Trim().ToLower(), _selectedRequest.ProcessName);
+        StatusBar.Text = ok ? $"✓  {_selectedRequest.Host} blocked in Hosts file." : $"✗  {err}";
+        await System.Threading.Tasks.Task.CompletedTask;
+    }
+
+    private void OnCloseDetailPanel(object sender, RoutedEventArgs e)
+    {
+        DetailPanel.Visibility = Visibility.Collapsed;
+        RequestsListView.SelectedItem = null;
     }
 
     private void OnClearRequests(object sender, RoutedEventArgs e)

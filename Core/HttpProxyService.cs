@@ -33,6 +33,8 @@ public class HttpProxyService
     public const int ProxyPort = 8899;
     private const int LegacyProxyPort = 8080;
 
+    private const int MaxRequests = 5000;
+
     // ── Fields ────────────────────────────────────────────────────────────────
     private ProxyServer?           _proxyServer;
     private ExplicitProxyEndPoint? _endpoint;
@@ -40,10 +42,18 @@ public class HttpProxyService
     private readonly ViewModels.MainViewModel _viewModel;
     private readonly ConcurrentDictionary<int, string> _capturePids = new();
     private readonly ConcurrentDictionary<string, byte> _captureNames = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<int, (string name, DateTime seenUtc)> _pidNameCache = new();
+    private readonly ConcurrentDictionary<Guid, long> _requestStartTicks = new();
+    private readonly ConcurrentDictionary<string, byte> _passthroughHosts = new(StringComparer.OrdinalIgnoreCase);
+    private int _otherAppCount;
 
     public ObservableCollection<HttpRequestInfo> Requests { get; } = new();
     public bool IsRunning => _proxyServer?.ProxyRunning ?? false;
     public bool IsDecryptingSsl { get; private set; }
+    public bool IsPaused { get; set; }
+    public int  OpenWindowCount { get; set; }
+    public int  OtherAppRequestCount => _otherAppCount;
+    public string LastOtherAppName { get; private set; } = "";
 
     // ── Constructor ───────────────────────────────────────────────────────────
     public HttpProxyService(ViewModels.MainViewModel viewModel)
@@ -140,11 +150,19 @@ public class HttpProxyService
 
         // Bind strictly to loopback so external LAN devices cannot relay through us
         _endpoint = new ExplicitProxyEndPoint(IPAddress.Loopback, ProxyPort, decryptSsl);
-        if (!decryptSsl)
-            _endpoint.BeforeTunnelConnectRequest += OnTunnelConnect;
+        // Always attach BeforeTunnelConnectRequest:
+        // - When root cert isn't trusted: safe pass-through for ALL HTTPS hosts.
+        // - When root cert IS trusted: still pass through pinned/failed hosts so games/clients don't break!
+        _endpoint.BeforeTunnelConnectRequest += OnTunnelConnect;
         _proxyServer.AddEndPoint(_endpoint);
         _proxyServer.BeforeRequest += OnRequest;
         _proxyServer.BeforeResponse += OnResponse;
+        _proxyServer.ExceptionFunc = ex =>
+        {
+            System.Diagnostics.Debug.WriteLine($"[Proxy] {ex?.Message}");
+        };
+        _otherAppCount = 0;
+        LastOtherAppName = "";
 
         try
         {
@@ -278,34 +296,79 @@ public class HttpProxyService
         catch { }
     }
 
-    // ── Pass-through HTTPS tunnel logger (safe when root cert isn't trusted) ──
+    // ── Pass-through HTTPS tunnel logger (safe when root cert isn't trusted or host is cert-pinned) ──
     private Task OnTunnelConnect(object sender, TunnelConnectSessionEventArgs e)
     {
         try
         {
-            e.DecryptSsl = false; // Pass-through TLS — internet keeps working 100%!
-            int pid = 0;
-            try { pid = e.HttpClient.ProcessId?.Value ?? 0; } catch { }
+            string rawHost = e.HttpClient.Request.Host ?? string.Empty;
+            string cleanHost = StripDefaultPort(rawHost, 443);
 
-            if (_captureNames.Count > 0 && !ShouldCapture(pid, out _))
-                return Task.CompletedTask;
+            bool shouldPassThrough = !IsDecryptingSsl || IsPinnedOrBypassHost(cleanHost);
+            e.DecryptSsl = !shouldPassThrough;
 
-            string procName = pid > 0 && _capturePids.TryGetValue(pid, out var pn) ? pn : "";
+            if (!shouldPassThrough)
+                return Task.CompletedTask; // Will be logged with full URL/headers in OnRequest after TLS decrypt
+
+            if (IsPaused) return Task.CompletedTask;
+
+            int pid = ResolveSessionPid(e.HttpClient.ProcessId?.Value ?? 0, e.ClientRemoteEndPoint?.Port ?? 0);
+
+            string procName = "";
+            if (_captureNames.Count > 0)
+            {
+                if (!ShouldCapture(pid, out procName))
+                {
+                    RecordOtherApp(pid);
+                    return Task.CompletedTask;
+                }
+            }
+            else
+            {
+                procName = ResolveProcessName(pid);
+            }
+
+            string reqHdr = FormatHeaders(e.HttpClient.Request.Headers);
+
             var req = new HttpRequestInfo
             {
-                Id          = Guid.NewGuid(),
-                Url         = $"https://{e.HttpClient.Request.Host}",
-                Method      = "CONNECT",
-                Host        = e.HttpClient.Request.Host ?? string.Empty,
-                ProcessId   = pid,
-                ProcessName = procName,
-                Timestamp   = DateTime.Now,
-                StatusCode  = 200
+                Id              = Guid.NewGuid(),
+                Url             = $"https://{cleanHost}",
+                Method          = "CONNECT",
+                Host            = cleanHost,
+                ProcessId       = pid,
+                ProcessName     = procName,
+                Timestamp       = DateTime.Now,
+                StatusCode      = 200,
+                IsPassThrough   = true,
+                RequestHeaders  = reqHdr,
+                ResponseHeaders = !IsDecryptingSsl
+                    ? "(TLS pass-through — click 'Install Cert' to decrypt full URLs, status & headers)"
+                    : "(TLS pass-through — host uses certificate pinning or was bypassed for stability)"
             };
-            _dispatcherQueue?.TryEnqueue(() => Requests.Add(req));
+            EnqueueRequest(req);
         }
         catch { }
         return Task.CompletedTask;
+    }
+
+    private bool IsPinnedOrBypassHost(string host)
+    {
+        if (string.IsNullOrEmpty(host)) return false;
+        if (_passthroughHosts.ContainsKey(host)) return true;
+        // Common cert-pinned hosts that drop TLS when MITM-decrypted
+        return host.EndsWith(".riotgames.com", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".riotcdn.net", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".leagueoflegends.com", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".steampowered.com", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".steamserver.net", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void RecordOtherApp(int pid)
+    {
+        System.Threading.Interlocked.Increment(ref _otherAppCount);
+        string n = ResolveProcessName(pid);
+        if (!string.IsNullOrEmpty(n)) LastOtherAppName = n;
     }
 
     // ── Request handler ───────────────────────────────────────────────────────
@@ -313,28 +376,60 @@ public class HttpProxyService
     {
         try
         {
-            int pid = 0;
-            try { pid = e.HttpClient.ProcessId?.Value ?? 0; } catch { }
+            if (IsPaused) return Task.CompletedTask;
+
+            int pid = ResolveSessionPid(e.HttpClient.ProcessId?.Value ?? 0, e.ClientRemoteEndPoint?.Port ?? 0);
 
             string procName = "";
-            if (_captureNames.Count > 0 && !ShouldCapture(pid, out procName))
-                return Task.CompletedTask;
+            if (_captureNames.Count > 0)
+            {
+                if (!ShouldCapture(pid, out procName))
+                {
+                    RecordOtherApp(pid);
+                    return Task.CompletedTask;
+                }
+            }
+            else
+            {
+                procName = ResolveProcessName(pid);
+            }
+
+            string rawHost = e.HttpClient.Request.Host ?? string.Empty;
+            string cleanHost = StripDefaultPort(rawHost, 443);
+            cleanHost = StripDefaultPort(cleanHost, 80);
 
             var req = new HttpRequestInfo
             {
-                Id          = Guid.NewGuid(),
-                Url         = e.HttpClient.Request.Url    ?? string.Empty,
-                Method      = e.HttpClient.Request.Method ?? string.Empty,
-                Host        = e.HttpClient.Request.Host   ?? string.Empty,
-                ProcessId   = pid,
-                ProcessName = procName,
-                Timestamp   = DateTime.Now
+                Id             = Guid.NewGuid(),
+                Url            = e.HttpClient.Request.Url    ?? string.Empty,
+                Method         = e.HttpClient.Request.Method ?? string.Empty,
+                Host           = cleanHost,
+                ProcessId      = pid,
+                ProcessName    = procName,
+                Timestamp      = DateTime.Now,
+                IsPassThrough  = false,
+                RequestHeaders = FormatHeaders(e.HttpClient.Request.Headers)
             };
+            _requestStartTicks[req.Id] = Environment.TickCount64;
             e.UserData = req;
-            _dispatcherQueue?.TryEnqueue(() => Requests.Add(req));
+            EnqueueRequest(req);
         }
         catch { }
         return Task.CompletedTask;
+    }
+
+    private void EnqueueRequest(HttpRequestInfo req)
+    {
+        _dispatcherQueue?.TryEnqueue(() =>
+        {
+            if (Requests.Count >= MaxRequests)
+            {
+                int remove = Requests.Count - MaxRequests + 1;
+                for (int i = 0; i < remove; i++)
+                    Requests.RemoveAt(0);
+            }
+            Requests.Add(req);
+        });
     }
 
     private bool ShouldCapture(int pid, out string procName)
@@ -345,20 +440,93 @@ public class HttpProxyService
             procName = n;
             return true;
         }
-        if (pid > 0)
+        string resolved = ResolveProcessName(pid);
+        if (!string.IsNullOrEmpty(resolved) && _captureNames.ContainsKey(resolved))
         {
-            try
-            {
-                string name = System.Diagnostics.Process.GetProcessById(pid).ProcessName;
-                if (_captureNames.ContainsKey(name))
-                {
-                    procName = name;
-                    return true;
-                }
-            }
-            catch { }
+            procName = resolved;
+            if (pid > 0) _capturePids[pid] = resolved;
+            return true;
         }
         return false;
+    }
+
+    private int ResolveSessionPid(int titaniumPid, int clientLocalPort)
+    {
+        if (titaniumPid > 0) return titaniumPid;
+        if (clientLocalPort <= 0) return 0;
+
+        // Fallback: query Windows TCP table directly for the socket connected to 127.0.0.1:ProxyPort
+        try
+        {
+            int size = 0;
+            NativeMethods.GetExtendedTcpTable(nint.Zero, ref size, false, 2 /* AF_INET */,
+                (int)NativeMethods.TCP_TABLE_CLASS.TCP_TABLE_OWNER_PID_ALL);
+            if (size <= 0) return 0;
+
+            nint buf = Marshal.AllocHGlobal(size);
+            try
+            {
+                if (NativeMethods.GetExtendedTcpTable(buf, ref size, false, 2,
+                    (int)NativeMethods.TCP_TABLE_CLASS.TCP_TABLE_OWNER_PID_ALL) != 0)
+                    return 0;
+
+                int count = Marshal.ReadInt32(buf);
+                int rowSize = Marshal.SizeOf<NativeMethods.MIB_TCPROW_OWNER_PID>();
+                nint rowPtr = buf + 4;
+                for (int i = 0; i < count; i++, rowPtr += rowSize)
+                {
+                    var row = Marshal.PtrToStructure<NativeMethods.MIB_TCPROW_OWNER_PID>(rowPtr);
+                    int lport = (row.localPort[0] << 8) | row.localPort[1];
+                    int rport = (row.remotePort[0] << 8) | row.remotePort[1];
+                    if (lport == clientLocalPort && rport == ProxyPort && row.owningPid > 0)
+                        return (int)row.owningPid;
+                }
+            }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+        catch { }
+        return 0;
+    }
+
+    private string ResolveProcessName(int pid)
+    {
+        if (pid <= 0) return "";
+        if (_pidNameCache.TryGetValue(pid, out var cached)
+            && (DateTime.UtcNow - cached.seenUtc).TotalSeconds < 30)
+            return cached.name;
+
+        try
+        {
+            string name = System.Diagnostics.Process.GetProcessById(pid).ProcessName;
+            _pidNameCache[pid] = (name, DateTime.UtcNow);
+            if (_pidNameCache.Count > 512)
+                _pidNameCache.Clear();
+            return name;
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    private static string StripDefaultPort(string host, int defaultPort)
+    {
+        if (string.IsNullOrEmpty(host)) return string.Empty;
+        string suffix = $":{defaultPort}";
+        return host.EndsWith(suffix, StringComparison.Ordinal) ? host[..^suffix.Length] : host;
+    }
+
+    private static string FormatHeaders(Titanium.Web.Proxy.Http.HeaderCollection? headers)
+    {
+        if (headers == null) return string.Empty;
+        var sb = new System.Text.StringBuilder();
+        int count = 0;
+        foreach (var h in headers)
+        {
+            sb.Append(h.Name).Append(": ").AppendLine(h.Value);
+            if (++count >= 80) { sb.AppendLine("… (truncated)"); break; }
+        }
+        return sb.ToString().TrimEnd();
     }
 
     // ── Response handler ──────────────────────────────────────────────────────
@@ -367,15 +535,22 @@ public class HttpProxyService
         if (e.UserData is not HttpRequestInfo req) return Task.CompletedTask;
         try
         {
-            int    code  = (int)e.HttpClient.Response.StatusCode;
-            long   size  = e.HttpClient.Response.ContentLength > 0
-                           ? e.HttpClient.Response.ContentLength : 0;
-            string ctype = e.HttpClient.Response.ContentType ?? string.Empty;
+            int    code   = e.HttpClient.Response.StatusCode;
+            long   size   = e.HttpClient.Response.ContentLength > 0
+                            ? e.HttpClient.Response.ContentLength : 0;
+            string ctype  = e.HttpClient.Response.ContentType ?? string.Empty;
+            string rspHdr = FormatHeaders(e.HttpClient.Response.Headers);
+            long   durMs  = 0;
+            if (_requestStartTicks.TryRemove(req.Id, out long startTick))
+                durMs = Math.Max(0, Environment.TickCount64 - startTick);
+
             _dispatcherQueue?.TryEnqueue(() =>
             {
-                req.StatusCode   = code;
-                req.ResponseSize = size;
-                req.ContentType  = ctype;
+                req.StatusCode      = code;
+                req.ResponseSize    = size;
+                req.ContentType     = ctype;
+                req.DurationMs      = durMs;
+                req.ResponseHeaders = rspHdr;
             });
         }
         catch { }
@@ -386,5 +561,77 @@ public class HttpProxyService
     {
         _proxyServer ??= new ProxyServer();
         return _proxyServer;
+    }
+
+    /// <summary>
+    /// Starts HTTP Inspector on 127.0.0.1:8899 WITHOUT modifying the Windows system proxy,
+    /// and relaunches a single app routed directly through the inspector proxy via
+    /// --proxy-server (Chromium/Electron) + HTTP_PROXY/HTTPS_PROXY/ALL_PROXY env vars.
+    /// </summary>
+    public (bool ok, string message) LaunchAppThroughInspector(string appName, string appPath, bool closeExisting = false)
+    {
+        if (string.IsNullOrWhiteSpace(appPath) || !System.IO.File.Exists(appPath))
+            return (false, $"Executable path not found for '{appName}'.");
+
+        if (AdapterRoutingService.IsPackagedApp(appPath))
+            return (false, $"'{appName}' is a Microsoft Store / MSIX app (WindowsApps) and cannot be launched with proxy flags. Use System Proxy or Capture Packets (Live) instead.");
+
+        try
+        {
+            // Keep Windows system proxy completely untouched!
+            Start(setSystemProxy: false);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Could not start inspector proxy on 127.0.0.1:{ProxyPort}: {ex.Message}");
+        }
+
+        if (closeExisting)
+        {
+            try
+            {
+                foreach (var p in System.Diagnostics.Process.GetProcessesByName(appName))
+                {
+                    try { p.Kill(entireProcessTree: false); } catch { }
+                }
+                System.Threading.Thread.Sleep(600);
+            }
+            catch { }
+        }
+
+        try
+        {
+            string proxyUrl = $"http://127.0.0.1:{ProxyPort}";
+            var psi = new System.Diagnostics.ProcessStartInfo(appPath)
+            {
+                UseShellExecute = false
+            };
+
+            string n = (appName ?? "").ToLowerInvariant();
+            bool isChromiumOrElectron = AdapterRoutingService.IsProxyCapableApp(appName)
+                || n.Contains("electron", StringComparison.OrdinalIgnoreCase)
+                || n.Contains("riot client", StringComparison.OrdinalIgnoreCase)
+                || n.Contains("steamwebhelper", StringComparison.OrdinalIgnoreCase)
+                || n.Contains("teams", StringComparison.OrdinalIgnoreCase);
+
+            if (isChromiumOrElectron)
+            {
+                psi.Arguments = $"--proxy-server=\"{proxyUrl}\" --proxy-bypass-list=\"<-loopback>\"";
+            }
+
+            psi.Environment["HTTP_PROXY"]  = proxyUrl;
+            psi.Environment["HTTPS_PROXY"] = proxyUrl;
+            psi.Environment["ALL_PROXY"]   = proxyUrl;
+            // Clear NO_PROXY so local/custom HTTP traffic can be inspected when desired
+            psi.Environment["NO_PROXY"]    = "";
+
+            System.Diagnostics.Process.Start(psi);
+            HistoryLogService.AddLog("HTTP Inspector Launch", appName, $"Per-app proxy {proxyUrl} (no system proxy)");
+            return (true, $"Launched '{appName}' routed exclusively through {proxyUrl} (Windows system proxy untouched).");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Launch failed: {ex.Message}");
+        }
     }
 }
