@@ -1161,6 +1161,10 @@
                                                                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;"/></MenuFlyoutItem.Icon>
                                                                     </MenuFlyoutItem>
                                                                     <MenuFlyoutSeparator/>
+                                                                    <MenuFlyoutItem Text="Capture Packets (Live)" Click="OnConnectionCapturePackets">
+                                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE774;" Foreground="#38BDF8"/></MenuFlyoutItem.Icon>
+                                                                    </MenuFlyoutItem>
+                                                                    <MenuFlyoutSeparator/>
                                                                     <MenuFlyoutSubItem Text="Set QoS Priority (Permanent)">
                                                                         <MenuFlyoutSubItem.Icon><FontIcon Glyph="&#xE9F3;"/></MenuFlyoutSubItem.Icon>
                                                                         <MenuFlyoutItem Text="High (DSCP 46)" Click="OnConnQosHigh"/>

@@ -963,6 +963,27 @@ public sealed partial class ConnectionManagerPage : Page
         App.MainWindow?.ShowToast("QoS Policy", res.Success ? $"Removed QoS policy for {_ctxProcess.ProcessName}." : res.Message, res.Success ? "info" : "warning");
     }
 
+    private void OnConnectionCapturePackets(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not ProcessConnection conn) return;
+        string appName = ViewModel?.Processes.FirstOrDefault(p => p.Connections.Contains(conn))?.ProcessName ?? "Connection";
+        try
+        {
+            var win = new ConnectionPacketWindow(
+                appName,
+                conn.Protocol,
+                conn.LocalAddress,
+                conn.LocalPort,
+                conn.RemoteAddress,
+                conn.RemotePort);
+            win.Activate();
+        }
+        catch (Exception ex)
+        {
+            App.MainWindow?.ShowToast("Packet Capture", $"Failed to start capture: {ex.Message}", "error");
+        }
+    }
+
     private async void OnConnQosHigh(object sender, RoutedEventArgs e)
         => await SetConnectionQosAsync(sender, QosPolicyService.HighPriorityDscp);
 
