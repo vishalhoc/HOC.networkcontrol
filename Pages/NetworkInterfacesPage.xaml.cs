@@ -277,28 +277,11 @@ public sealed partial class NetworkInterfacesPage : Page
                         : $"{ni.Speed / 1_000_000} Mbps")
                     : "—";
 
-                // FIX Bug#8: better MTU parse — match first all-digit token on data line
-                // FIX Bug#1: read both stdout+stderr concurrently to prevent deadlock
+                // Read MTU safely via ElevatedRunner (async stderr drain + timeout)
                 int mtu = 1500;
                 try
                 {
-                    var psi = new ProcessStartInfo("netsh",
-                        $"interface ipv4 show subinterface \"{item.Name}\"")
-                    {
-                        RedirectStandardOutput = true,
-                        RedirectStandardError  = true,
-                        UseShellExecute        = false,
-                        CreateNoWindow         = true
-                    };
-                    using var proc = Process.Start(psi)!;
-                    var stderrTask = Task.Run(() => proc.StandardError.ReadToEnd());
-                    string output = proc.StandardOutput.ReadToEnd();
-                    string error = stderrTask.Result;
-                    proc.WaitForExit(8_000);
-
-                    // FIX Bug#8: match the MTU column specifically — it's the FIRST
-                    // number on a line that starts with optional whitespace + digits only
-                    // (the data row, not the header row which starts with dashes)
+                    var (_, output) = ElevatedRunner.RunDirect("netsh", $"interface ipv4 show subinterface \"{item.Name}\"", 8_000);
                     var mtuMatch = Regex.Match(output,
                         @"^\s*(\d+)\s+\d+\b", RegexOptions.Multiline);
                     if (mtuMatch.Success && int.TryParse(mtuMatch.Groups[1].Value, out int parsed))
@@ -312,17 +295,7 @@ public sealed partial class NetworkInterfacesPage : Page
                 {
                     try
                     {
-                        var wpsi = new ProcessStartInfo("netsh", "wlan show interfaces")
-                        {
-                            RedirectStandardOutput = true, RedirectStandardError = true,
-                            UseShellExecute = false, CreateNoWindow = true
-                        };
-                        using var wp = Process.Start(wpsi)!;
-                        var stderrTask = Task.Run(() => wp.StandardError.ReadToEnd());
-                        string output = wp.StandardOutput.ReadToEnd();
-                        string error = stderrTask.Result;
-                        wp.WaitForExit(5_000);
-
+                        var (_, output) = ElevatedRunner.RunDirect("netsh", "wlan show interfaces", 5_000);
                         var sigMatch = Regex.Match(output,
                             @"Signal\s*:\s*(\d+)%", RegexOptions.IgnoreCase);
                         if (sigMatch.Success) signal = $"{sigMatch.Groups[1].Value}%";
