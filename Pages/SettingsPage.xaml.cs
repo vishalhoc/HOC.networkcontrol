@@ -52,8 +52,11 @@ public sealed partial class SettingsPage : Page
             "Dark" => 1, "Light" => 2, _ => 0
         };
 
-        // Nav pane
-        NavPaneCombo.SelectedIndex = 0;
+        // Nav pane (restore persisted value instead of hardcoded 0!)
+        NavPaneCombo.SelectedIndex = (_cfg?.NavPaneMode ?? "left") switch
+        {
+            "compact" => 1, "top" => 2, _ => 0
+        };
 
         // Appearance toggles
         AcrylicSwitch.IsOn    = _cfg?.EnableAcrylic    ?? false;
