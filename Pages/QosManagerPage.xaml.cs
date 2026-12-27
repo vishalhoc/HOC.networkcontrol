@@ -91,16 +91,37 @@ public sealed partial class QosManagerPage : Page
 
         PolicyOutput.Text = output;
         _policies.Clear();
+        var savedNames = (App.MainWindow?.ViewModel?.CurrentConfig?.QosPolicies ?? new())
+            .Select(p => p.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         try
         {
             using var document = JsonDocument.Parse(output);
             if (document.RootElement.ValueKind == JsonValueKind.Array)
             {
-                foreach (var entry in document.RootElement.EnumerateArray()) AddPolicyRow(entry);
+                foreach (var entry in document.RootElement.EnumerateArray()) AddPolicyRow(entry, savedNames);
             }
-            else if (document.RootElement.ValueKind == JsonValueKind.Object) AddPolicyRow(document.RootElement);
+            else if (document.RootElement.ValueKind == JsonValueKind.Object) AddPolicyRow(document.RootElement, savedNames);
         }
         catch { /* The technical details expander retains the PowerShell error text. */ }
+
+        // Surface any policies saved in AppConfig that aren't currently returned (e.g. non-admin view)
+        foreach (var sp in App.MainWindow?.ViewModel?.CurrentConfig?.QosPolicies ?? new())
+        {
+            if (_policies.Any(r => string.Equals(r.Name, sp.Name, StringComparison.OrdinalIgnoreCase))) continue;
+            _policies.Add(new QosPolicyRow
+            {
+                Name = sp.Name,
+                Lifetime = "Persistent",
+                Application = string.IsNullOrWhiteSpace(sp.ProcessPath) ? "All traffic" : sp.ProcessPath,
+                Destination = string.IsNullOrWhiteSpace(sp.DestinationIp)
+                    ? "Any"
+                    : $"{sp.DestinationIp}{(sp.DestinationPort > 0 ? $":{sp.DestinationPort}" : "")}",
+                Dscp = sp.Dscp.ToString(),
+                Limit = sp.ThrottleKbps > 0 ? $"{sp.ThrottleKbps:N0} Kbps" : "Unlimited"
+            });
+        }
 
         NoPoliciesText.Visibility = _policies.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (_policies.Count > 0)
@@ -148,12 +169,17 @@ public sealed partial class QosManagerPage : Page
         PolicyListStatus.Text = _policies.Count > 0 ? $"{_policies.Count} effective policy(s)" : "No policies found";
     }
 
-    private void AddPolicyRow(JsonElement entry)
+    private void AddPolicyRow(JsonElement entry, System.Collections.Generic.HashSet<string>? savedNames = null)
     {
+        string name = JsonText(entry, "Name");
+        string lifetime = JsonText(entry, "Lifetime");
+        if (savedNames != null && savedNames.Contains(name))
+            lifetime = "Persistent";
+
         _policies.Add(new QosPolicyRow
         {
-            Name = JsonText(entry, "Name"),
-            Lifetime = JsonText(entry, "Lifetime"),
+            Name = name,
+            Lifetime = lifetime,
             Application = JsonText(entry, "Application"),
             Destination = JsonText(entry, "Destination"),
             Dscp = JsonText(entry, "Dscp"),

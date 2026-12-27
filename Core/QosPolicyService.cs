@@ -105,7 +105,7 @@ public static class QosPolicyService
 
         string scope = hasDest
             ? $"{destinationIp}{(destinationPort > 0 ? $":{destinationPort}" : "")}{(proto is "TCP" or "UDP" ? $"/{proto}" : "")}"
-            : processName;
+            : (processName ?? "policy");
         string persistNote = persist ? " (permanent across restarts)" : "";
         return (true, $"{PriorityLabel(dscp)} priority applied to {scope}{persistNote}.");
     }
