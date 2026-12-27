@@ -83,6 +83,9 @@ public class AppConfig
     // Per-app preferred network adapter lock (appName -> InterfaceAlias; empty/missing = Any)
     public Dictionary<string, string> PreferredAdapters { get; set; } = new();
 
+    // Per-app adapter routing mode: "proxy" (HTTP/HTTPS bound proxy) or "firewall" (interface block on other NICs)
+    public Dictionary<string, string> PreferredAdapterModes { get; set; } = new();
+
     // Global preferred default adapter (null/empty/"Automatic" = Windows automatic metric)
     public string DefaultNetworkAdapter { get; set; } = "Automatic";
 

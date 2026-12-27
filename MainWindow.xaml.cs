@@ -121,16 +121,25 @@ public sealed partial class MainWindow : Window
             HookCloseToTray();
         });
 
-        // Clean up any stale firewall NicLock rules from older builds (prevents ERR_NETWORK_ACCESS_DENIED)
-        // and restore bound per-adapter proxies for any saved PreferredAdapters.
+        // Clean up stale firewall NicLock rules (preserving apps explicitly using "firewall" mode)
+        // and restore bound per-adapter proxies for apps using "proxy" mode.
         _ = System.Threading.Tasks.Task.Run(() =>
         {
-            Core.AdapterRoutingService.ClearAllNicLockRules();
-            foreach (var nic in ViewModel.CurrentConfig.PreferredAdapters.Values
-                .Where(v => !string.IsNullOrWhiteSpace(v))
-                .Distinct(StringComparer.OrdinalIgnoreCase))
+            var cfg = ViewModel.CurrentConfig;
+            var fwApps = cfg.PreferredAdapters
+                .Where(kv => cfg.PreferredAdapterModes.TryGetValue(kv.Key, out var m)
+                             && string.Equals(m, Core.AdapterRoutingService.ModeFirewall, StringComparison.OrdinalIgnoreCase))
+                .Select(kv => kv.Key)
+                .ToList();
+            Core.AdapterRoutingService.ClearAllNicLockRules(fwApps);
+
+            foreach (var kv in cfg.PreferredAdapters)
             {
-                Core.AdapterProxyService.EnsureProxyForAdapter(nic);
+                if (string.IsNullOrWhiteSpace(kv.Value)) continue;
+                bool isFw = cfg.PreferredAdapterModes.TryGetValue(kv.Key, out var mode)
+                            && string.Equals(mode, Core.AdapterRoutingService.ModeFirewall, StringComparison.OrdinalIgnoreCase);
+                if (!isFw)
+                    Core.AdapterProxyService.EnsureProxyForAdapter(kv.Value);
             }
             if (ViewModel.CurrentConfig.QosPolicies.Count > 0)
             {

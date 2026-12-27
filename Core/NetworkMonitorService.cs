@@ -249,7 +249,7 @@ public class NetworkMonitorService
                 }
 
                 // Resolve best adapter: prefer real non-loopback NIC over Loopback Pseudo-Interface.
-                // Never overwrite a routed proxy label (ends with "⇄") set by MainViewModel.
+                // Never overwrite a routed proxy label ("⇄") or firewall lock label ("🔒") set by MainViewModel.
                 if (info.CurrentConnections.Count > 0 &&
                     (string.IsNullOrEmpty(info.AdapterName) ||
                      info.AdapterName.StartsWith("Loopback", StringComparison.OrdinalIgnoreCase)))
@@ -261,7 +261,8 @@ public class NetworkMonitorService
                         var capturedName = adapterName;
                         RunOnUi(() =>
                         {
-                            if (!capturedInfo.AdapterName.EndsWith("\u21C4", StringComparison.Ordinal))
+                            if (!capturedInfo.AdapterName.EndsWith("\u21C4", StringComparison.Ordinal)
+                                && !capturedInfo.AdapterName.EndsWith("\uD83D\uDD12", StringComparison.Ordinal))
                                 capturedInfo.AdapterName = capturedName;
                         });
                     }

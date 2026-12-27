@@ -518,12 +518,31 @@ public sealed partial class ConnectionManagerPage : Page
 
     private async System.Threading.Tasks.Task ApplyAppAdapterAsync(ProcessNetworkInfo proc, string? adapterAlias)
     {
+        bool isClear = string.IsNullOrWhiteSpace(adapterAlias);
+        string mode = AdapterRoutingService.ResolveDefaultMode(proc.ProcessName, proc.ProcessPath);
+        if (!isClear && ViewModel?.CurrentConfig?.PreferredAdapterModes != null
+            && ViewModel.CurrentConfig.PreferredAdapterModes.TryGetValue(proc.ProcessName, out var savedMode)
+            && (savedMode == AdapterRoutingService.ModeProxy || savedMode == AdapterRoutingService.ModeFirewall))
+        {
+            // Keep explicit user preference unless app is MSIX (proxy launch is unsupported for WindowsApps)
+            mode = AdapterRoutingService.IsPackagedApp(proc.ProcessPath)
+                ? AdapterRoutingService.ModeFirewall
+                : savedMode;
+        }
+        bool useFirewall = !isClear && mode == AdapterRoutingService.ModeFirewall;
+
         var (ok, port, msg) = await System.Threading.Tasks.Task.Run(() =>
         {
-            var res = AdapterRoutingService.SetAppPreferredAdapter(proc.ProcessName, proc.ProcessPath ?? "", adapterAlias);
-            if (res.ok && !string.IsNullOrWhiteSpace(adapterAlias) && !string.IsNullOrWhiteSpace(proc.ProcessPath))
+            var res = AdapterRoutingService.SetAppPreferredAdapter(
+                proc.ProcessName, proc.ProcessPath ?? "", adapterAlias, strictFirewallBlock: useFirewall);
+
+            // Only auto-relaunch when using bound HTTP proxy on a non-MSIX proxy-capable app (browsers/Electron)
+            if (res.ok && !isClear && !useFirewall
+                && !string.IsNullOrWhiteSpace(proc.ProcessPath)
+                && !AdapterRoutingService.IsPackagedApp(proc.ProcessPath))
             {
-                var launch = AdapterRoutingService.LaunchAppOnAdapter(proc.ProcessName, proc.ProcessPath, adapterAlias, closeExisting: true);
+                var launch = AdapterRoutingService.LaunchAppOnAdapter(
+                    proc.ProcessName, proc.ProcessPath, adapterAlias!, closeExisting: true);
                 return (launch.ok, res.proxyPort, launch.message);
             }
             return res;
@@ -531,15 +550,19 @@ public sealed partial class ConnectionManagerPage : Page
 
         if (ok && ViewModel != null)
         {
-            if (string.IsNullOrWhiteSpace(adapterAlias))
+            if (isClear)
             {
                 ViewModel.CurrentConfig.PreferredAdapters.Remove(proc.ProcessName);
+                ViewModel.CurrentConfig.PreferredAdapterModes.Remove(proc.ProcessName);
                 proc.AdapterName = ""; // let next poll restore natural NIC name
             }
             else
             {
-                ViewModel.CurrentConfig.PreferredAdapters[proc.ProcessName] = adapterAlias;
-                proc.AdapterName = $"{adapterAlias} \u21C4";
+                ViewModel.CurrentConfig.PreferredAdapters[proc.ProcessName] = adapterAlias!;
+                ViewModel.CurrentConfig.PreferredAdapterModes[proc.ProcessName] = mode;
+                proc.AdapterName = useFirewall
+                    ? $"{adapterAlias} \uD83D\uDD12"
+                    : $"{adapterAlias} \u21C4";
             }
             ViewModel.SaveConfig();
         }
@@ -858,6 +881,13 @@ public sealed partial class ConnectionManagerPage : Page
                 string? saved = null;
                 ViewModel?.CurrentConfig?.PreferredAdapters?.TryGetValue(targetProc.ProcessName, out saved);
                 bool isAny = string.IsNullOrWhiteSpace(saved);
+                string defaultMode = AdapterRoutingService.ResolveDefaultMode(targetProc.ProcessName, targetProc.ProcessPath);
+                string modeLabel = defaultMode == AdapterRoutingService.ModeFirewall
+                    ? "Mode: Firewall Lock (LAN / MSIX safe)"
+                    : "Mode: Bound HTTP Proxy (Browser)";
+                var modeHeader = new MenuFlyoutItem { Text = modeLabel, IsEnabled = false };
+                adapterSub.Items.Add(modeHeader);
+                adapterSub.Items.Add(new MenuFlyoutSeparator());
 
                 var anyItem = new ToggleMenuFlyoutItem { Text = "Default (Any Adapter)", IsChecked = isAny };
                 anyItem.Click += async (_, _) => await ApplyAppAdapterAsync(targetProc, null);

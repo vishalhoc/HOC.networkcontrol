@@ -499,14 +499,24 @@ public partial class MainViewModel : ObservableObject, IDisposable
                             anyStructuralChange = true;
                         }
 
-                        // If app is routed through our bound per-adapter proxy, display that REAL adapter (e.g. "WiFi ⇄") instead of "Loopback"
+                        // If app is routed through our bound per-adapter proxy or firewall lock, display that REAL adapter
                         if (CurrentConfig.PreferredAdapters.TryGetValue(existingProc.ProcessName, out string? prefNic)
-                            && !string.IsNullOrWhiteSpace(prefNic)
-                            && AdapterProxyService.IsProxyRunningForAdapter(prefNic))
+                            && !string.IsNullOrWhiteSpace(prefNic))
                         {
-                            string routedLabel = $"{prefNic} \u21C4";
-                            if (existingProc.AdapterName != routedLabel)
-                                existingProc.AdapterName = routedLabel;
+                            bool isFw = CurrentConfig.PreferredAdapterModes.TryGetValue(existingProc.ProcessName, out var pm)
+                                        && string.Equals(pm, AdapterRoutingService.ModeFirewall, StringComparison.OrdinalIgnoreCase);
+                            if (isFw)
+                            {
+                                string fwLabel = $"{prefNic} \uD83D\uDD12";
+                                if (existingProc.AdapterName != fwLabel)
+                                    existingProc.AdapterName = fwLabel;
+                            }
+                            else if (AdapterProxyService.IsProxyRunningForAdapter(prefNic))
+                            {
+                                string routedLabel = $"{prefNic} \u21C4";
+                                if (existingProc.AdapterName != routedLabel)
+                                    existingProc.AdapterName = routedLabel;
+                            }
                         }
 
                         // FLICKER FIX: skip connection merging for blocked/phantom processes.
@@ -624,10 +634,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         newProc.IsHttpCaptureEnabled = CurrentConfig.HttpCaptureApps.Contains(name);
 
                         if (CurrentConfig.PreferredAdapters.TryGetValue(name, out string? newPrefNic)
-                            && !string.IsNullOrWhiteSpace(newPrefNic)
-                            && AdapterProxyService.IsProxyRunningForAdapter(newPrefNic))
+                            && !string.IsNullOrWhiteSpace(newPrefNic))
                         {
-                            newProc.AdapterName = $"{newPrefNic} \u21C4";
+                            bool isFw = CurrentConfig.PreferredAdapterModes.TryGetValue(name, out var npm)
+                                        && string.Equals(npm, AdapterRoutingService.ModeFirewall, StringComparison.OrdinalIgnoreCase);
+                            if (isFw)
+                                newProc.AdapterName = $"{newPrefNic} \uD83D\uDD12";
+                            else if (AdapterProxyService.IsProxyRunningForAdapter(newPrefNic))
+                                newProc.AdapterName = $"{newPrefNic} \u21C4";
                         }
 
                         bool isBlocked = CurrentConfig.BlockedApps.Contains(name);

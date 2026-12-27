@@ -114,17 +114,37 @@ public sealed partial class AppDetailDialog : ContentDialog
                 AdapterLockCombo.Items.Add(a.Name);
 
             string? saved = null;
-            if (App.MainWindow?.ViewModel?.CurrentConfig?.PreferredAdapters != null)
-                App.MainWindow.ViewModel.CurrentConfig.PreferredAdapters.TryGetValue(_process.ProcessName, out saved);
+            string? savedMode = null;
+            var cfg = App.MainWindow?.ViewModel?.CurrentConfig;
+            cfg?.PreferredAdapters?.TryGetValue(_process.ProcessName, out saved);
+            cfg?.PreferredAdapterModes?.TryGetValue(_process.ProcessName, out savedMode);
 
             if (!string.IsNullOrWhiteSpace(saved) && AdapterLockCombo.Items.Contains(saved))
                 AdapterLockCombo.SelectedItem = saved;
             else
                 AdapterLockCombo.SelectedIndex = 0;
 
+            bool isPackaged = AdapterRoutingService.IsPackagedApp(_process.ProcessPath);
+            string effectiveMode = string.IsNullOrWhiteSpace(savedMode)
+                ? AdapterRoutingService.ResolveDefaultMode(_process.ProcessName, _process.ProcessPath)
+                : savedMode;
+            if (isPackaged) effectiveMode = AdapterRoutingService.ModeFirewall;
+
+            AdapterLaunchBtn.IsEnabled = !isPackaged && effectiveMode == AdapterRoutingService.ModeProxy;
+            ToolTipService.SetToolTip(AdapterLaunchBtn,
+                isPackaged
+                    ? "Microsoft Store (WindowsApps) apps cannot be relaunched with proxy flags — use Apply (Firewall Lock)."
+                    : effectiveMode == AdapterRoutingService.ModeFirewall
+                        ? "Firewall Lock works live on LAN/UDP/non-HTTP apps without relaunching."
+                        : "Relaunch app routed through the selected adapter's bound HTTP/HTTPS proxy.");
+
             AdapterLockStatus.Text = string.IsNullOrWhiteSpace(saved)
-                ? "Currently allowed on any network adapter."
-                : $"Locked to '{saved}' (blocked on other active adapters).";
+                ? (effectiveMode == AdapterRoutingService.ModeFirewall
+                    ? "Allowed on any adapter. Applying will use Firewall Interface Lock (ideal for LAN/UDP/MSIX apps)."
+                    : "Allowed on any adapter. Applying will start a bound HTTP/HTTPS proxy.")
+                : effectiveMode == AdapterRoutingService.ModeFirewall
+                    ? $"Locked to '{saved}' via Windows Firewall (blocked on other active adapters)."
+                    : $"Routed via '{saved}' using bound HTTP/HTTPS proxy.";
         }
         catch { }
     }
@@ -134,18 +154,32 @@ public sealed partial class AppDetailDialog : ContentDialog
         string picked = AdapterLockCombo.SelectedItem?.ToString() ?? "Default (Any Adapter)";
         bool isClear = picked.StartsWith("Default", StringComparison.OrdinalIgnoreCase);
         string? alias = isClear ? null : picked;
+        string mode = AdapterRoutingService.ResolveDefaultMode(_process.ProcessName, _process.ProcessPath);
+        bool useFirewall = !isClear && mode == AdapterRoutingService.ModeFirewall;
 
         AdapterLockApplyBtn.IsEnabled = false;
-        AdapterLockStatus.Text = isClear ? "Clearing adapter routing & firewall blocks…" : $"Preparing bound proxy on '{picked}'…";
+        AdapterLockStatus.Text = isClear
+            ? "Clearing adapter routing & firewall blocks…"
+            : useFirewall
+                ? $"Applying Firewall Interface Lock to '{picked}'…"
+                : $"Preparing bound proxy on '{picked}'…";
 
         var (ok, port, msg) = await System.Threading.Tasks.Task.Run(() =>
-            AdapterRoutingService.SetAppPreferredAdapter(_process.ProcessName, _process.ProcessPath ?? "", alias));
+            AdapterRoutingService.SetAppPreferredAdapter(_process.ProcessName, _process.ProcessPath ?? "", alias, strictFirewallBlock: useFirewall));
 
         if (ok && App.MainWindow?.ViewModel != null)
         {
-            var dict = App.MainWindow.ViewModel.CurrentConfig.PreferredAdapters;
-            if (isClear) dict.Remove(_process.ProcessName);
-            else dict[_process.ProcessName] = picked;
+            var cfg = App.MainWindow.ViewModel.CurrentConfig;
+            if (isClear)
+            {
+                cfg.PreferredAdapters.Remove(_process.ProcessName);
+                cfg.PreferredAdapterModes.Remove(_process.ProcessName);
+            }
+            else
+            {
+                cfg.PreferredAdapters[_process.ProcessName] = picked;
+                cfg.PreferredAdapterModes[_process.ProcessName] = mode;
+            }
             App.MainWindow.ViewModel.SaveConfig();
         }
 
@@ -163,18 +197,19 @@ public sealed partial class AppDetailDialog : ContentDialog
         }
 
         AdapterLaunchBtn.IsEnabled = false;
-        AdapterLockStatus.Text = $"Clearing old blocks & relaunching '{_process.ProcessName}' on '{picked}'…";
+        AdapterLockStatus.Text = $"Preparing proxy & relaunching '{_process.ProcessName}' on '{picked}'…";
 
         var (ok, msg) = await System.Threading.Tasks.Task.Run(() =>
         {
-            // Ensure no blocking NicLock rules interfere
-            AdapterRoutingService.SetAppPreferredAdapter(_process.ProcessName, _process.ProcessPath ?? "", picked);
+            // Ensure no blocking NicLock rules interfere for proxy mode
+            AdapterRoutingService.SetAppPreferredAdapter(_process.ProcessName, _process.ProcessPath ?? "", picked, strictFirewallBlock: false);
             return AdapterRoutingService.LaunchAppOnAdapter(_process.ProcessName, _process.ProcessPath ?? "", picked, closeExisting: true);
         });
 
         if (ok && App.MainWindow?.ViewModel != null)
         {
             App.MainWindow.ViewModel.CurrentConfig.PreferredAdapters[_process.ProcessName] = picked;
+            App.MainWindow.ViewModel.CurrentConfig.PreferredAdapterModes[_process.ProcessName] = AdapterRoutingService.ModeProxy;
             App.MainWindow.ViewModel.SaveConfig();
         }
 

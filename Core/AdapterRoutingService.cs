@@ -35,12 +35,30 @@ public sealed class AdapterRouteInfo
 /// <summary>
 /// Manages:
 /// 1. Global Default Network Adapter via Windows IPv4/IPv6 Interface Metric (native OS routing).
-/// 2. Per-App Network Adapter Lock via Windows Firewall InterfaceAlias block rules
-///    (blocks the app on every adapter EXCEPT the chosen one — zero DLL injection, persists cleanly).
+/// 2. Per-App Network Adapter Routing:
+///    - "proxy" mode: local loopback HTTP/HTTPS CONNECT proxy bound via Bind() + IP_UNICAST_IF
+///      (ideal for Chromium/Electron browsers &amp; proxy-aware HTTP apps).
+///    - "firewall" mode: Windows Firewall InterfaceAlias block rules on every adapter EXCEPT the
+///      chosen one (ideal for non-HTTP / LAN / MSIX apps like KDE Connect, games, torrents).
 /// </summary>
 public static class AdapterRoutingService
 {
+    public const string ModeProxy    = "proxy";
+    public const string ModeFirewall = "firewall";
     private const string NicLockPrefix = "WinNetControl_NicLock_";
+
+    /// <summary>True if the executable lives inside WindowsApps (MSIX/Store package — cannot be launched directly by path).</summary>
+    public static bool IsPackagedApp(string? appPath)
+        => !string.IsNullOrWhiteSpace(appPath)
+           && appPath.IndexOf(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase) >= 0;
+
+    /// <summary>True for apps known to honor --proxy-server / HTTP_PROXY cleanly.</summary>
+    public static bool IsProxyCapableApp(string? appName)
+        => IsChromiumOrElectronApp(appName ?? "");
+
+    /// <summary>Picks the best default routing mode for an app ("proxy" for browsers/Electron, "firewall" for LAN/MSIX/non-HTTP apps).</summary>
+    public static string ResolveDefaultMode(string? appName, string? appPath)
+        => (!IsPackagedApp(appPath) && IsProxyCapableApp(appName)) ? ModeProxy : ModeFirewall;
 
     /// <summary>Returns all active, non-loopback network adapters sorted by gateway/metric.</summary>
     public static List<AdapterRouteInfo> GetActiveAdapters()
@@ -179,33 +197,45 @@ public static class AdapterRoutingService
             return (true, 0, $"Cleared adapter lock & firewall blocks for '{appName}'. It can now use any adapter.");
         }
 
+        if (strictFirewallBlock)
+        {
+            if (string.IsNullOrWhiteSpace(appPath))
+                return (false, 0, $"Executable path is required for Firewall Interface Lock on '{appName}'.");
+
+            var others = GetActiveAdapters()
+                .Where(a => !string.Equals(a.Name, preferredAdapter, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (others.Count == 0)
+            {
+                HistoryLogService.AddLog("App Adapter Routing", appName, $"Firewall Lock -> {preferredAdapter} (no other active adapters)");
+                return (true, 0, $"Locked '{appName}' to '{preferredAdapter}' (Firewall mode). No other active adapters to block right now.");
+            }
+
+            var sb = new StringBuilder();
+            string safeProg = EscapePs(appPath);
+            int idx = 0;
+            foreach (var other in others)
+            {
+                idx++;
+                string safeAlias = EscapePs(other.Name);
+                string ruleOut = EscapePs($"{NicLockPrefix}{appName}_Out_{idx}");
+                string ruleIn  = EscapePs($"{NicLockPrefix}{appName}_In_{idx}");
+                sb.AppendLine($"New-NetFirewallRule -DisplayName '{ruleOut}' -Direction Outbound -Action Block -Program '{safeProg}' -InterfaceAlias '{safeAlias}' -Profile Any -Enabled True -ErrorAction Stop | Out-Null");
+                sb.AppendLine($"New-NetFirewallRule -DisplayName '{ruleIn}'  -Direction Inbound  -Action Block -Program '{safeProg}' -InterfaceAlias '{safeAlias}' -Profile Any -Enabled True -ErrorAction Stop | Out-Null");
+            }
+            var (fwOk, fwErr) = ElevatedRunner.RunPowerShell(sb.ToString());
+            if (!fwOk)
+                return (false, 0, string.IsNullOrWhiteSpace(fwErr) ? $"Failed to create firewall interface lock rules for '{appName}'." : fwErr);
+
+            string blockedList = string.Join(", ", others.Select(o => o.Name));
+            HistoryLogService.AddLog("App Adapter Routing", appName, $"Firewall Lock -> {preferredAdapter} (blocked on: {blockedList})");
+            return (true, 0, $"Locked '{appName}' to '{preferredAdapter}' via Windows Firewall (blocked on: {blockedList}). Works for LAN/UDP/MSIX apps without restart.");
+        }
+
         // Start a real kernel-bound HTTP/HTTPS CONNECT proxy on the chosen adapter
         var (proxyOk, port, proxyErr) = AdapterProxyService.EnsureProxyForAdapter(preferredAdapter!);
         if (!proxyOk)
             return (false, 0, proxyErr);
-
-        if (strictFirewallBlock && !string.IsNullOrWhiteSpace(appPath))
-        {
-            var others = GetActiveAdapters()
-                .Where(a => !string.Equals(a.Name, preferredAdapter, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            if (others.Count > 0)
-            {
-                var sb = new StringBuilder();
-                string safeProg = EscapePs(appPath);
-                int idx = 0;
-                foreach (var other in others)
-                {
-                    idx++;
-                    string safeAlias = EscapePs(other.Name);
-                    string ruleOut = EscapePs($"{NicLockPrefix}{appName}_Out_{idx}");
-                    string ruleIn  = EscapePs($"{NicLockPrefix}{appName}_In_{idx}");
-                    sb.AppendLine($"New-NetFirewallRule -DisplayName '{ruleOut}' -Direction Outbound -Action Block -Program '{safeProg}' -InterfaceAlias '{safeAlias}' -Profile Any -Enabled True -ErrorAction Stop | Out-Null");
-                    sb.AppendLine($"New-NetFirewallRule -DisplayName '{ruleIn}'  -Direction Inbound  -Action Block -Program '{safeProg}' -InterfaceAlias '{safeAlias}' -Profile Any -Enabled True -ErrorAction Stop | Out-Null");
-                }
-                ElevatedRunner.RunPowerShell(sb.ToString());
-            }
-        }
 
         HistoryLogService.AddLog("App Adapter Routing", appName, $"Bound proxy 127.0.0.1:{port} -> {preferredAdapter}");
         return (true, port, $"Routing '{appName}' via '{preferredAdapter}' (proxy 127.0.0.1:{port}). Click 'Launch on Adapter' to start it through this adapter.");
@@ -220,6 +250,9 @@ public static class AdapterRoutingService
     {
         if (string.IsNullOrWhiteSpace(appPath) || !System.IO.File.Exists(appPath))
             return (false, $"Executable path not found for '{appName}'.");
+
+        if (IsPackagedApp(appPath))
+            return (false, $"'{appName}' is a Microsoft Store / MSIX app (WindowsApps) and cannot be relaunched directly with proxy flags. Use Firewall Interface Lock mode instead.");
 
         var (ok, port, err) = AdapterProxyService.EnsureProxyForAdapter(adapterName);
         if (!ok) return (false, err);
@@ -272,13 +305,27 @@ public static class AdapterRoutingService
         return n is "chrome" or "msedge" or "brave" or "opera" or "vivaldi" or "chromium" or "discord" or "code" or "slack" or "spotify";
     }
 
-    /// <summary>Removes all WinNetControl_NicLock_* firewall rules across all apps (rescues blocked browsers).</summary>
-    public static void ClearAllNicLockRules()
+    /// <summary>Removes stale WinNetControl_NicLock_* firewall rules, preserving apps explicitly configured for Firewall Lock mode.</summary>
+    public static void ClearAllNicLockRules(IEnumerable<string>? keepFirewallLockedApps = null)
     {
         try
         {
+            var keepSet = (keepFirewallLockedApps ?? Array.Empty<string>())
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .Select(n => $"{NicLockPrefix}{n}_")
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (keepSet.Count == 0)
+            {
+                ElevatedRunner.RunPowerShell(
+                    $"Get-NetFirewallRule | Where-Object {{ $_.DisplayName -like '{NicLockPrefix}*' }} | Remove-NetFirewallRule -ErrorAction SilentlyContinue");
+                return;
+            }
+
+            string filters = string.Join(" -and ", keepSet.Select(p => $"$_.DisplayName -notlike '{EscapePs(p)}*'"));
             ElevatedRunner.RunPowerShell(
-                $"Get-NetFirewallRule | Where-Object {{ $_.DisplayName -like '{NicLockPrefix}*' }} | Remove-NetFirewallRule -ErrorAction SilentlyContinue");
+                $"Get-NetFirewallRule | Where-Object {{ $_.DisplayName -like '{NicLockPrefix}*' -and {filters} }} | Remove-NetFirewallRule -ErrorAction SilentlyContinue");
         }
         catch { }
     }
