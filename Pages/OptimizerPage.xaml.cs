@@ -103,6 +103,40 @@ public sealed partial class OptimizerPage : Page
             return "Default (10)";
         });
         ThrottleStatus.Text = thrStatus;
+
+        // Read live IPv4/IPv6 Default Hop Limit + persistent registry values
+        var (_, v4Global) = await Task.Run(() => ElevatedRunner.RunDirect("netsh", "int ipv4 show global", 10_000));
+        var (_, v6Global) = await Task.Run(() => ElevatedRunner.RunDirect("netsh", "int ipv6 show global", 10_000));
+        string v4Hop = MatchValue(v4Global, @"Default Hop Limit\s*:\s*(\d+)");
+        string v6Hop = MatchValue(v6Global, @"Default Hop Limit\s*:\s*(\d+)");
+        var (regV4, regV6) = await Task.Run(() =>
+        {
+            string r4 = "unset", r6 = "unset";
+            try
+            {
+                using var k4 = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                    @"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters");
+                if (k4?.GetValue("DefaultTTL") is int d4) r4 = d4.ToString();
+            }
+            catch { }
+            try
+            {
+                using var k6 = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                    @"SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters");
+                if (k6?.GetValue("DefaultHopLimit") is int d6) r6 = d6.ToString();
+            }
+            catch { }
+            return (r4, r6);
+        });
+
+        string v4Show = string.IsNullOrEmpty(v4Hop) ? "?" : v4Hop;
+        string v6Show = string.IsNullOrEmpty(v6Hop) ? "?" : v6Hop;
+        if (v4Show == "65" && v6Show == "65" && regV4 == "65" && regV6 == "65")
+            TtlStatus.Text = "✅ IPv4: 65 (reg: 65) · IPv6: 65 (reg: 65) — Hotspot/Tethering active";
+        else if (v4Show == "128" && v6Show == "128" && regV4 == "unset" && regV6 == "unset")
+            TtlStatus.Text = "Default — IPv4: 128 · IPv6: 128 (registry: unset)";
+        else
+            TtlStatus.Text = $"Current — IPv4: {v4Show} (reg: {regV4}) · IPv6: {v6Show} (reg: {regV6})";
     }
 
     private static string MatchValue(string text, string pattern)
@@ -229,6 +263,19 @@ public sealed partial class OptimizerPage : Page
                 case "chimney_on":
                     (ok, msg) = await ElevatedRunner.RunNetshAsync("interface tcp set global chimney=enabled");
                     Log(ok ? "✅ TCP Chimney Offload → Enabled" : $"⚠ {msg}"); break;
+
+                case "ttl_65":
+                    (ok, msg) = await Task.Run(() => NetworkOptimizeService.SetDefaultTtl(65));
+                    Log(ok ? "✅ Default TTL / Hop Limit → 65 (IPv4 & IPv6, live + persistent; arrives as 64 after phone hop)" : $"❌ {msg}");
+                    break;
+                case "ttl_64":
+                    (ok, msg) = await Task.Run(() => NetworkOptimizeService.SetDefaultTtl(64));
+                    Log(ok ? "✅ Default TTL / Hop Limit → 64 (IPv4 & IPv6, live + persistent)" : $"❌ {msg}");
+                    break;
+                case "ttl_default":
+                    (ok, msg) = await Task.Run(NetworkOptimizeService.RevertDefaultTtl);
+                    Log(ok ? "✅ Default TTL / Hop Limit → Reverted to Windows default (128, registry removed)" : $"❌ {msg}");
+                    break;
             }
         }
         catch (Exception ex) { Log($"❌ Error: {ex.Message}"); }
@@ -244,7 +291,7 @@ public sealed partial class OptimizerPage : Page
             "gaming"     => new[] { "autotune_normal", "nagle_disable", "throttle_off", "timestamps_off", "rss_on", "rto_fast", "dnscache_max", "chimney_off" },
             "throughput" => new[] { "autotune_normal", "rss_on", "ecn_on", "cc_cubic", "throttle_off", "dnscache_max", "chimney_off" },
             "balanced"   => new[] { "autotune_normal", "rss_on", "ecn_off", "dnscache_low", "chimney_off" },
-            "defaults"   => new[] { "autotune_normal", "nagle_enable", "dnscache_default", "throttle_on", "timestamps_on", "rss_on", "ecn_off", "cc_default", "rto_default", "chimney_off" },
+            "defaults"   => new[] { "autotune_normal", "nagle_enable", "dnscache_default", "throttle_on", "timestamps_on", "rss_on", "ecn_off", "cc_default", "rto_default", "chimney_off", "ttl_default" },
             _            => Array.Empty<string>()
         };
         if (tweaks.Length == 0) return;

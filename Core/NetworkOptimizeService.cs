@@ -187,6 +187,51 @@ public static class NetworkOptimizeService
         return (ok, sb.ToString());
     }
 
+    // ── Default TTL / Hop Limit (IPv4 & IPv6) ─────────────────────────────────
+    public static (bool ok, string output) SetDefaultTtl(int ttl)
+    {
+        if (ttl < 1 || ttl > 255)
+            return (false, "TTL must be between 1 and 255.");
+
+        string script =
+            $"$ttl = {ttl}\r\n" +
+            "$ok = $true\r\n" +
+            "try {\r\n" +
+            "  New-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters' -Name 'DefaultTTL' -Value $ttl -PropertyType DWord -Force | Out-Null\r\n" +
+            "  New-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters' -Name 'DefaultHopLimit' -Value $ttl -PropertyType DWord -Force | Out-Null\r\n" +
+            "  netsh int ipv4 set global defaultcurhoplimit=$ttl | Out-Null\r\n" +
+            "  if ($LASTEXITCODE -ne 0) { $ok = $false }\r\n" +
+            "  netsh int ipv6 set global defaultcurhoplimit=$ttl | Out-Null\r\n" +
+            "  if ($LASTEXITCODE -ne 0) { $ok = $false }\r\n" +
+            "  if (-not $ok) { exit 1 }\r\n" +
+            "  Write-Output \"IPv4 DefaultTTL & IPv6 DefaultHopLimit set to $ttl (live + persistent).\"\r\n" +
+            "} catch {\r\n" +
+            "  Write-Error $_.Exception.Message\r\n" +
+            "  exit 1\r\n" +
+            "}";
+        return ElevatedRunner.RunPowerShell(script);
+    }
+
+    public static (bool ok, string output) RevertDefaultTtl()
+    {
+        string script =
+            "$ok = $true\r\n" +
+            "try {\r\n" +
+            "  Remove-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters' -Name 'DefaultTTL' -ErrorAction SilentlyContinue\r\n" +
+            "  Remove-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters' -Name 'DefaultHopLimit' -ErrorAction SilentlyContinue\r\n" +
+            "  netsh int ipv4 set global defaultcurhoplimit=128 | Out-Null\r\n" +
+            "  if ($LASTEXITCODE -ne 0) { $ok = $false }\r\n" +
+            "  netsh int ipv6 set global defaultcurhoplimit=128 | Out-Null\r\n" +
+            "  if ($LASTEXITCODE -ne 0) { $ok = $false }\r\n" +
+            "  if (-not $ok) { exit 1 }\r\n" +
+            "  Write-Output 'Reverted IPv4 DefaultTTL & IPv6 DefaultHopLimit to Windows default (128).'\r\n" +
+            "} catch {\r\n" +
+            "  Write-Error $_.Exception.Message\r\n" +
+            "  exit 1\r\n" +
+            "}";
+        return ElevatedRunner.RunPowerShell(script);
+    }
+
     // ── MTU ───────────────────────────────────────────────────────────────────
     public static (bool ok, string output) ShowMtu()
         => RunNetsh("int ipv4 show subinterfaces");
