@@ -477,15 +477,26 @@ public sealed partial class SettingsPage : Page
             return;
         }
 
-        // Fallback: try initialising SharpPcap; if no DllNotFoundException → Npcap is present
-        try
+        // Verify actual native Npcap/WinPcap DLL presence (Pcap.SharpPcapVersion only returns the managed NuGet version!)
+        string[] dllPaths =
         {
-            _ = Pcap.SharpPcapVersion;
-            SetNpcapInstalled("detected");
-        }
-        catch (DllNotFoundException)
+            System.IO.Path.Combine(Environment.SystemDirectory, "Npcap", "wpcap.dll"),
+            System.IO.Path.Combine(Environment.SystemDirectory, "wpcap.dll"),
+            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.SystemX86), "Npcap", "wpcap.dll"),
+            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.SystemX86), "wpcap.dll"),
+        };
+        bool dllExists = Array.Exists(dllPaths, System.IO.File.Exists);
+        if (!dllExists)
         {
             SetNpcapNotInstalled();
+            return;
+        }
+
+        // Confirm native libpcap/wpcap actually loads
+        try
+        {
+            _ = SharpPcap.LibPcap.LibPcapLiveDeviceList.Instance.Count;
+            SetNpcapInstalled("installed");
         }
         catch
         {
