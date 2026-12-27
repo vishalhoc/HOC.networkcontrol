@@ -931,44 +931,48 @@ public sealed partial class NetworkInterfacesPage : Page
     private void OnOpenNcpa(object sender, RoutedEventArgs e)               => OpenShell("ncpa.cpl");
     private void OnOpenProxySettings(object sender, RoutedEventArgs e)      => OpenShell("ms-settings:network-proxy");
 
+    // Right-click Enable / Disable / Restart — capture target before awaiting!
     private async void OnCtxEnable(object sender, RoutedEventArgs e)
     {
-        if (_ctxAdapter == null) return;
+        var target = _ctxAdapter;
+        if (target == null) return;
         SetBusy(true);
-        SetStatus(ActionStatus, $"Enabling {_ctxAdapter.Name}…");
-        await RunNetshAsync($"interface set interface \"{_ctxAdapter.Name}\" enable");
+        SetStatus(ActionStatus, $"Enabling {target.Name}…");
+        await RunNetshAsync($"interface set interface \"{target.Name}\" enable");
         await Task.Delay(1200);
         RefreshAdapters(preserveId: _selected?.Id);
         if (_selected != null) await LoadAdapterDetailsAsync(_selected);
-        SetStatus(ActionStatus, $"{_ctxAdapter.Name} enabled.");
+        SetStatus(ActionStatus, $"{target.Name} enabled.");
         SetBusy(false);
     }
 
     private async void OnCtxDisable(object sender, RoutedEventArgs e)
     {
-        if (_ctxAdapter == null) return;
+        var target = _ctxAdapter;
+        if (target == null) return;
         SetBusy(true);
-        SetStatus(ActionStatus, $"Disabling {_ctxAdapter.Name}…");
-        await RunNetshAsync($"interface set interface \"{_ctxAdapter.Name}\" disable");
+        SetStatus(ActionStatus, $"Disabling {target.Name}…");
+        await RunNetshAsync($"interface set interface \"{target.Name}\" disable");
         await Task.Delay(1200);
         RefreshAdapters(preserveId: _selected?.Id);
         if (_selected != null) await LoadAdapterDetailsAsync(_selected);
-        SetStatus(ActionStatus, $"{_ctxAdapter.Name} disabled.");
+        SetStatus(ActionStatus, $"{target.Name} disabled.");
         SetBusy(false);
     }
 
     private async void OnCtxRestart(object sender, RoutedEventArgs e)
     {
-        if (_ctxAdapter == null) return;
+        var target = _ctxAdapter;
+        if (target == null) return;
         SetBusy(true);
-        SetStatus(ActionStatus, $"Restarting {_ctxAdapter.Name}…");
-        await RunNetshAsync($"interface set interface \"{_ctxAdapter.Name}\" disable");
+        SetStatus(ActionStatus, $"Restarting {target.Name}…");
+        await RunNetshAsync($"interface set interface \"{target.Name}\" disable");
         await Task.Delay(1500);
-        await RunNetshAsync($"interface set interface \"{_ctxAdapter.Name}\" enable");
+        await RunNetshAsync($"interface set interface \"{target.Name}\" enable");
         await Task.Delay(1200);
         RefreshAdapters(preserveId: _selected?.Id);
         if (_selected != null) await LoadAdapterDetailsAsync(_selected);
-        SetStatus(ActionStatus, $"{_ctxAdapter.Name} restarted.");
+        SetStatus(ActionStatus, $"{target.Name} restarted.");
         SetBusy(false);
     }
 
