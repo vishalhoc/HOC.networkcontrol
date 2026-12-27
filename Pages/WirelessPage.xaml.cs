@@ -50,6 +50,26 @@ public sealed partial class WirelessPage : Page
 
     private void OnRefresh(object sender, RoutedEventArgs e) => _ = RefreshAll();
 
+    private async void OnDisconnectWifi(object sender, RoutedEventArgs e)
+    {
+        var (ok, outp) = await ElevatedRunner.RunExecutableAsync("netsh", "wlan disconnect");
+        ProfileStatus.Text = ok ? "Disconnected from Wi-Fi." : $"Disconnect failed: {outp}";
+        await Task.Delay(600);
+        await LoadCurrentConnection();
+    }
+
+    private void OnOpenHotspotSettings(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:network-mobilehotspot")
+            {
+                UseShellExecute = true
+            });
+        }
+        catch { }
+    }
+
     private async Task RefreshAll()
     {
         await Task.WhenAll(LoadCurrentConnection(), LoadNearbyNetworks(), LoadProfiles());
