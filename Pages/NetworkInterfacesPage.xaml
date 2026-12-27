@@ -526,6 +526,85 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- ── Windows Profile, Metered & Priority Controls card ── -->
+                        <Border CornerRadius="12" Padding="16"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1">
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="Windows Profile, Metered &amp; Priority" FontSize="13" FontWeight="SemiBold"/>
+
+                                <!-- Network Profile (Public / Private) -->
+                                <Grid ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="Network Profile (Firewall)" FontSize="12" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="InfoNetProfile" Text="—" FontSize="11" Foreground="Gray"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button Padding="10,5" FontSize="11" Click="OnSetProfilePrivate"
+                                                ToolTipService.ToolTip="Allow LAN sharing, printers &amp; KDE Connect discovery">Private (Trusted)</Button>
+                                        <Button Padding="10,5" FontSize="11" Click="OnSetProfilePublic"
+                                                ToolTipService.ToolTip="Stricter firewall for cafés/hotspots">Public</Button>
+                                    </StackPanel>
+                                </Grid>
+
+                                <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+
+                                <!-- Metered Connection -->
+                                <Grid ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="Metered Connection" FontSize="12" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="InfoMetered" Text="Saves data on mobile hotspots &amp; pauses background updates." FontSize="11" Foreground="Gray"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button Padding="10,5" FontSize="11" Click="OnSetMeteredOn">Turn On</Button>
+                                        <Button Padding="10,5" FontSize="11" Click="OnSetMeteredOff">Turn Off</Button>
+                                    </StackPanel>
+                                </Grid>
+
+                                <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+
+                                <!-- Default Internet Priority / Metric -->
+                                <Grid ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="System Default Internet Priority" FontSize="12" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="InfoMetric" Text="—" FontSize="11" Foreground="Gray"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button Padding="10,5" FontSize="11" Click="OnSetAsDefaultAdapter"
+                                                Style="{ThemeResource AccentButtonStyle}">Make Default</Button>
+                                        <Button Padding="10,5" FontSize="11" Click="OnRestoreAutoMetric">Auto Metric</Button>
+                                    </StackPanel>
+                                </Grid>
+
+                                <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+
+                                <!-- Everyday Windows Shortcuts -->
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="Windows Shortcuts" FontSize="11" Foreground="Gray" FontWeight="SemiBold"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Button Padding="9,5" FontSize="11" Click="OnOpenWinNetworkSettings">Network Settings</Button>
+                                        <Button Padding="9,5" FontSize="11" Click="OnOpenMobileHotspot">Mobile Hotspot</Button>
+                                        <Button Padding="9,5" FontSize="11" Click="OnOpenNcpa">Adapter List (ncpa.cpl)</Button>
+                                        <Button Padding="9,5" FontSize="11" Click="OnOpenProxySettings">Proxy Settings</Button>
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <TextBlock x:Name="WinCtrlStatus" Text="" FontSize="11" Foreground="Gray" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+
                         <!-- ── Quick actions card ── -->
                         <Border CornerRadius="12" Padding="16"
                                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"

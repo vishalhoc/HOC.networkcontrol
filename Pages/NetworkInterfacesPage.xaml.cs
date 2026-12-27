@@ -347,6 +347,9 @@ public sealed partial class NetworkInterfacesPage : Page
             _currentMAC     = data.mac  == "—" ? "" : data.mac;
             _currentDns     = data.dns  == "—" ? "" : data.dns;
 
+            // Load Windows Profile / Metric / Metered info in background
+            _ = LoadWindowsControlsStatusAsync(item);
+
             // Update UI
             InfoIPv4.Text    = data.ipv4;
             InfoSubnet.Text  = data.subnet;
@@ -803,7 +806,158 @@ public sealed partial class NetworkInterfacesPage : Page
         catch { }
     }
 
-    // Right-click Enable / Disable / Restart — delegate to existing async helpers
+    // ── Windows Profile, Metered & Priority Controls ──────────────────────────
+    private async Task LoadWindowsControlsStatusAsync(AdapterItem item)
+    {
+        string safeName = item.Name.Replace("'", "''");
+        bool isWifi = item.InterfaceType == NetworkInterfaceType.Wireless80211;
+        var (profText, metricText, meteredText) = await Task.Run(() =>
+        {
+            string p = "—", m = "—", mt = isWifi ? "Checking Wi-Fi cost…" : "Applies to active Wi-Fi profile or Ethernet cost.";
+            try
+            {
+                var (ok, outp) = ElevatedRunner.RunDirect("powershell",
+                    $"-NoProfile -NonInteractive -Command \"$cp=Get-NetConnectionProfile -InterfaceAlias '{safeName}' -ErrorAction SilentlyContinue; $ip=Get-NetIPInterface -InterfaceAlias '{safeName}' -AddressFamily IPv4 -ErrorAction SilentlyContinue; if($cp){{Write-Output ('PROF='+$cp.NetworkCategory+'|'+$cp.Name)}}; if($ip){{Write-Output ('METRIC='+$ip.InterfaceMetric+'|'+$ip.AutomaticMetric)}}\"",
+                    8_000);
+                if (ok && !string.IsNullOrWhiteSpace(outp))
+                {
+                    foreach (var line in outp.Split('\n'))
+                    {
+                        var ln = line.Trim();
+                        if (ln.StartsWith("PROF="))
+                        {
+                            var parts = ln[5..].Split('|', 2);
+                            p = parts.Length == 2 ? $"{parts[0]} ({parts[1]})" : parts[0];
+                        }
+                        else if (ln.StartsWith("METRIC="))
+                        {
+                            var parts = ln[7..].Split('|', 2);
+                            m = parts.Length == 2 ? $"Metric: {parts[0]} ({(parts[1] == "Enabled" ? "Auto" : "Manual")})" : $"Metric: {parts[0]}";
+                        }
+                    }
+                }
+                if (isWifi)
+                {
+                    var (_, wlan) = ElevatedRunner.RunDirect("netsh", "wlan show interfaces", 5_000);
+                    var ssidM = Regex.Match(wlan, @"Profile\s*:\s*(.+)", RegexOptions.IgnoreCase);
+                    if (ssidM.Success)
+                    {
+                        string profName = ssidM.Groups[1].Value.Trim().Replace("\"", "\\\"");
+                        var (_, pInfo) = ElevatedRunner.RunDirect("netsh", $"wlan show profile name=\"{profName}\"", 5_000);
+                        var costM = Regex.Match(pInfo, @"Cost\s*:\s*(.+)", RegexOptions.IgnoreCase);
+                        mt = costM.Success ? $"Wi-Fi Cost: {costM.Groups[1].Value.Trim()}" : "Wi-Fi Cost: Unrestricted";
+                    }
+                }
+            }
+            catch { }
+            return (p, m, mt);
+        });
+
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_selected?.Id != item.Id) return;
+            InfoNetProfile.Text = profText;
+            InfoMetric.Text     = metricText;
+            InfoMetered.Text    = meteredText;
+        });
+    }
+
+    private async void OnSetProfilePrivate(object sender, RoutedEventArgs e)
+        => await SetNetworkCategoryAsync("Private");
+
+    private async void OnSetProfilePublic(object sender, RoutedEventArgs e)
+        => await SetNetworkCategoryAsync("Public");
+
+    private async Task SetNetworkCategoryAsync(string category)
+    {
+        var target = _selected;
+        if (target == null) return;
+        WinCtrlStatus.Text = $"Switching '{target.Name}' profile to {category}…";
+        string safe = target.Name.Replace("'", "''");
+        var (ok, outp) = await ElevatedRunner.RunPowerShellAsync(
+            $"Set-NetConnectionProfile -InterfaceAlias '{safe}' -NetworkCategory {category} -ErrorAction Stop");
+        WinCtrlStatus.Text = ok
+            ? $"✅ '{target.Name}' set to {category}."
+            : $"❌ Failed: {outp}";
+        await LoadWindowsControlsStatusAsync(target);
+    }
+
+    private async void OnSetMeteredOn(object sender, RoutedEventArgs e)
+        => await SetMeteredAsync(metered: true);
+
+    private async void OnSetMeteredOff(object sender, RoutedEventArgs e)
+        => await SetMeteredAsync(metered: false);
+
+    private async Task SetMeteredAsync(bool metered)
+    {
+        var target = _selected;
+        if (target == null) return;
+        string cost = metered ? "Fixed" : "Unrestricted";
+        WinCtrlStatus.Text = $"Setting metered connection to {(metered ? "On" : "Off")}…";
+
+        if (target.InterfaceType == NetworkInterfaceType.Wireless80211)
+        {
+            var (_, wlan) = await Task.Run(() => ElevatedRunner.RunDirect("netsh", "wlan show interfaces", 5_000));
+            var ssidM = Regex.Match(wlan, @"Profile\s*:\s*(.+)", RegexOptions.IgnoreCase);
+            if (!ssidM.Success)
+            {
+                WinCtrlStatus.Text = "⚠ Connect to a Wi-Fi network first to change its metered state.";
+                return;
+            }
+            string prof = ssidM.Groups[1].Value.Trim().Replace("\"", "\\\"");
+            var (ok, outp) = await ElevatedRunner.RunExecutableAsync("netsh", $"wlan set profileparameter name=\"{prof}\" cost={cost}");
+            WinCtrlStatus.Text = ok
+                ? $"✅ Wi-Fi '{ssidM.Groups[1].Value.Trim()}' metered mode: {(metered ? "ON (Fixed)" : "OFF (Unrestricted)")}."
+                : $"❌ Failed: {outp}";
+        }
+        else
+        {
+            // Global Ethernet default media cost (1=Unrestricted, 2=Fixed)
+            int val = metered ? 2 : 1;
+            var (ok, outp) = await ElevatedRunner.RunExecutableAsync("reg.exe",
+                $"add \"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\NetworkList\\DefaultMediaCost\" /v Ethernet /t REG_DWORD /d {val} /f");
+            WinCtrlStatus.Text = ok
+                ? $"✅ Ethernet metered mode set to {(metered ? "ON (Fixed)" : "OFF (Unrestricted)")}."
+                : $"❌ Failed: {outp}";
+        }
+        await LoadWindowsControlsStatusAsync(target);
+    }
+
+    private async void OnSetAsDefaultAdapter(object sender, RoutedEventArgs e)
+    {
+        var target = _selected;
+        if (target == null) return;
+        WinCtrlStatus.Text = $"Making '{target.Name}' the system default internet adapter…";
+        var (ok, msg) = await Task.Run(() => AdapterRoutingService.SetSystemDefaultAdapter(target.Name));
+        if (ok && _vm != null)
+        {
+            _vm.CurrentConfig.DefaultNetworkAdapter = target.Name;
+            _vm.SaveConfig();
+        }
+        WinCtrlStatus.Text = ok ? $"✅ {msg}" : $"❌ {msg}";
+        await LoadWindowsControlsStatusAsync(target);
+    }
+
+    private async void OnRestoreAutoMetric(object sender, RoutedEventArgs e)
+    {
+        var target = _selected;
+        if (target == null) return;
+        WinCtrlStatus.Text = "Restoring Automatic Metric on all adapters…";
+        var (ok, msg) = await Task.Run(() => AdapterRoutingService.SetSystemDefaultAdapter("Automatic"));
+        if (ok && _vm != null)
+        {
+            _vm.CurrentConfig.DefaultNetworkAdapter = "Automatic";
+            _vm.SaveConfig();
+        }
+        WinCtrlStatus.Text = ok ? $"✅ {msg}" : $"❌ {msg}";
+        await LoadWindowsControlsStatusAsync(target);
+    }
+
+    private void OnOpenWinNetworkSettings(object sender, RoutedEventArgs e) => OpenShell("ms-settings:network-status");
+    private void OnOpenMobileHotspot(object sender, RoutedEventArgs e)      => OpenShell("ms-settings:network-mobilehotspot");
+    private void OnOpenNcpa(object sender, RoutedEventArgs e)               => OpenShell("ncpa.cpl");
+    private void OnOpenProxySettings(object sender, RoutedEventArgs e)      => OpenShell("ms-settings:network-proxy");
+
     private async void OnCtxEnable(object sender, RoutedEventArgs e)
     {
         if (_ctxAdapter == null) return;
