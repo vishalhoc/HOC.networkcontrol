@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
@@ -164,22 +165,29 @@ public static class AdapterProxyService
                 {
                     NoDelay = true
                 };
-
-                // Force packet egress through this exact adapter at kernel level (IP_UNICAST_IF = 31)
-                if (InterfaceIndex > 0)
+                try
                 {
-                    int ifIndexNetOrder = IPAddress.HostToNetworkOrder(InterfaceIndex);
-                    byte[] opt = BitConverter.GetBytes(ifIndexNetOrder);
-                    try { sock.SetRawSocketOption(0 /* IPPROTO_IP */, 31 /* IP_UNICAST_IF */, opt); } catch { }
+                    // Force packet egress through this exact adapter at kernel level (IP_UNICAST_IF = 31)
+                    if (InterfaceIndex > 0)
+                    {
+                        int ifIndexNetOrder = IPAddress.HostToNetworkOrder(InterfaceIndex);
+                        byte[] opt = BitConverter.GetBytes(ifIndexNetOrder);
+                        try { sock.SetRawSocketOption(0 /* IPPROTO_IP */, 31 /* IP_UNICAST_IF */, opt); } catch { }
+                    }
+
+                    // Also bind local source IP to this adapter's IPv4 address
+                    sock.Bind(new IPEndPoint(BindIp, 0));
+
+                    using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+                    await sock.ConnectAsync(new IPEndPoint(destIp, port), timeoutCts.Token).ConfigureAwait(false);
+                    return new TcpClient { Client = sock };
                 }
-
-                // Also bind local source IP to this adapter's IPv4 address
-                sock.Bind(new IPEndPoint(BindIp, 0));
-
-                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
-                await sock.ConnectAsync(new IPEndPoint(destIp, port), timeoutCts.Token).ConfigureAwait(false);
-                return new TcpClient { Client = sock };
+                catch
+                {
+                    sock.Dispose();
+                    return null;
+                }
             }
             catch { return null; }
         }
@@ -206,17 +214,21 @@ public static class AdapterProxyService
 
         private static async Task RelayAsync(Stream src, Stream dst, CancellationToken ct)
         {
-            byte[] buffer = new byte[32768];
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(32768);
             try
             {
                 while (!ct.IsCancellationRequested)
                 {
-                    int read = await src.ReadAsync(buffer, ct).ConfigureAwait(false);
+                    int read = await src.ReadAsync(buffer.AsMemory(0, 32768), ct).ConfigureAwait(false);
                     if (read <= 0) break;
                     await dst.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                 }
             }
             catch { }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
         }
 
         private static Task SendErrorAsync(NetworkStream stream, string status)
