@@ -34,8 +34,6 @@ public sealed partial class ConnectionManagerPage : Page
     private HistoryLogWindow? _historyLogWindow;
     private RuleManagerWindow? _ruleManagerWindow;
 
-    private System.Threading.CancellationTokenSource? _undoToastCts;
-
     private bool _allSelected;
 
     public ConnectionManagerPage()
