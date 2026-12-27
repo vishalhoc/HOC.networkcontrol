@@ -72,7 +72,9 @@ public partial class App : Application
                 PostMessage(HWND_BROADCAST, showMsg, 0, 0);
 
             // Also try direct foreground fallback if visible
-            nint hwnd = FindWindow(null, "WinNetControl v3.4");
+            var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+            string title = ver != null ? $"WinNetControl v{ver.Major}.{ver.Minor}.{ver.Build}" : "WinNetControl";
+            nint hwnd = FindWindow(null, title);
             if (hwnd == nint.Zero)
             {
                 foreach (var p in System.Diagnostics.Process.GetProcessesByName("WinNetControl"))

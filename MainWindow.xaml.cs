@@ -81,9 +81,9 @@ public sealed partial class MainWindow : Window
         this.Closed += MainWindow_Closed;
         this.SizeChanged += OnWindowSizeChanged; // UX#18: adaptive sidebar
 
-        // Set title with version
+        // Set title with full semver version
         var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-        string versionStr = ver != null ? $"v{ver.Major}.{ver.Minor}" : "v3.0";
+        string versionStr = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v3.6.0";
         this.Title = $"WinNetControl {versionStr}";
         AppTitleText.Text = $"WinNetControl {versionStr}";
 
